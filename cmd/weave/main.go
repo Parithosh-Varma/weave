@@ -46,6 +46,8 @@ func main() {
 		err = cmdNodes(args)
 	case "pending", "approve":
 		err = cmdApprove(args)
+	case "pause", "resume":
+		err = cmdPause(args)
 	case "token":
 		err = cmdToken(args)
 	case "put":
@@ -92,6 +94,7 @@ func usage() {
   weave status                                              pool overview
   weave nodes                                               list nodes
   weave pending | weave approve <node>                      enrollment approvals
+  weave pause <node> | weave resume <node>                  stop/start new work on a node
   weave token [--lan-only]                                  print a join token for a new node
   weave put <file...>                                       upload files to the cluster store
   weave run --map SQL [--reduce SQL] files...               run a distributed data job

@@ -202,7 +202,8 @@ func (c *ServeController) Deploy(req DeployRequest) (*state.ModelStatus, error) 
 		SizeBytes: req.SizeBytes, Mode: plan.Mode, ContextLen: req.ContextLen,
 		Plan: planExplain(plan), Warnings: plan.Warnings, EstTokensPerSec: plan.EstTPS}
 	st := &state.ModelStatus{Name: req.Name, Mode: plan.Mode, State: "starting",
-		Plan: spec.Plan, Warnings: spec.Warnings, EstTPS: spec.EstTokensPerSec, StartedAt: time.Now().UTC()}
+		Plan: spec.Plan, Warnings: spec.Warnings, EstTPS: spec.EstTokensPerSec, StartedAt: time.Now().UTC(),
+		Progress: &state.ModelProgress{Stage: "planning", Detail: planExplain(plan), Done: 0, Total: 1, UpdatedAt: time.Now().UTC()}}
 	d := &deployment{spec: spec, status: *st}
 	c.mu.Lock()
 	c.deploys[req.Name] = d
@@ -210,10 +211,12 @@ func (c *ServeController) Deploy(req DeployRequest) (*state.ModelStatus, error) 
 
 	if err := c.startDeployment(d, plan); err != nil {
 		d.status.State, d.status.Error = "failed", err.Error()
+		d.status.Progress = &state.ModelProgress{Stage: "failed", Detail: err.Error(), Done: 0, Total: 1, UpdatedAt: time.Now().UTC()}
 		c.saveStatus(d)
 		return &d.status, err
 	}
 	d.status.State = "ready"
+	d.status.Progress = &state.ModelProgress{Stage: "ready", Done: 1, Total: 1, UpdatedAt: time.Now().UTC()}
 	c.saveStatus(d)
 	return &d.status, nil
 }
@@ -232,14 +235,22 @@ func planExplain(p *model.Plan) string { return p.Explain }
 
 func (c *ServeController) startDeployment(d *deployment, plan *model.Plan) error {
 	a := c.a
+	setStage := func(stage, detail string, done, total int) {
+		d.status.Progress = &state.ModelProgress{Stage: stage, Detail: detail,
+			Done: done, Total: total, UpdatedAt: time.Now().UTC()}
+		c.saveStatus(d)
+	}
+	n := len(plan.Nodes)
 	switch plan.Mode {
 	case "single", "replicas":
-		for _, pn := range plan.Nodes {
+		for i, pn := range plan.Nodes {
+			setStage("fetching", fmt.Sprintf("weights → %s", pn.NodeName), i, n)
 			port, err := c.startRemote(pn.NodeID, pn.NodeName, "replica", d.spec)
 			if err != nil {
 				statusNote(&d.status, fmt.Sprintf("replica on %s failed: %v", pn.NodeName, err))
 				continue
 			}
+			setStage("starting", fmt.Sprintf("llama-server on %s", pn.NodeName), i+1, n)
 			d.status.Nodes = append(d.status.Nodes, state.ModelNode{
 				NodeID: pn.NodeID, NodeName: pn.NodeName, Role: "replica", State: "ready", Port: port})
 		}
@@ -253,8 +264,9 @@ func (c *ServeController) startDeployment(d *deployment, plan *model.Plan) error
 		// Start an rpc-server on every shard node, then the main server here.
 		var backends []string
 		var splits []string
-		for _, pn := range plan.Nodes {
+		for i, pn := range plan.Nodes {
 			if pn.NodeID == a.cfg.NodeID {
+				setStage("starting", fmt.Sprintf("local rpc-server (shard %d/%d)", i+1, n), i, n)
 				port := freePort()
 				unreg := a.allowTunnelPort(port)
 				_ = unreg
@@ -274,6 +286,7 @@ func (c *ServeController) startDeployment(d *deployment, plan *model.Plan) error
 				d.status.Nodes = append(d.status.Nodes, state.ModelNode{
 					NodeID: pn.NodeID, NodeName: pn.NodeName, Role: "main+shard", State: "ready", Port: port})
 			} else {
+				setStage("fetching", fmt.Sprintf("weights → %s (shard %d/%d)", pn.NodeName, i+1, n), i, n)
 				port, err := c.startRemote(pn.NodeID, pn.NodeName, "rpc", d.spec)
 				if err != nil {
 					return fmt.Errorf("rpc on %s: %w", pn.NodeName, err)
@@ -297,9 +310,11 @@ func (c *ServeController) startDeployment(d *deployment, plan *model.Plan) error
 			splits = append(splits, fmt.Sprintf("%.2f", pn.Layers))
 		}
 		// Fetch weights locally for the main server.
+		setStage("fetching", "weights → head (main server)", n, n+1)
 		if err := a.fetchBlobFromAny(d.spec.GGUF); err != nil {
 			return fmt.Errorf("fetch weights: %w", err)
 		}
+		setStage("loading", "llama-server loading weights", n+1, n+1)
 		mainPort := 18080
 		proc, err := a.models.StartServer(a.ctx, "main_"+d.spec.Model, a.cas.Path(d.spec.GGUF),
 			mainPort, d.spec.ContextLen, backends, joinStr(splits, ","), 4)

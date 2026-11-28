@@ -191,6 +191,15 @@ function pill(t) {
   const c = {ready:'ok', done:'ok', running:'warn', queued:'warn', starting:'warn', degraded:'warn', down:'bad', lost:'bad', failed:'bad', canceled:'dim', stopped:'dim', paused:'dim'}[t] || 'dim';
   return `<span class="pill ${c}">${t}</span>`;
 }
+function progBar(p) {
+  if (!p || p.stage === 'ready') return '';
+  const pct = p.total > 0 ? Math.min(100, Math.round(100 * p.done / p.total)) : 0;
+  const spin = (p.stage === 'loading' || p.total <= 0) ? ' (working…)' : '';
+  return `<div style="margin:6px 0;max-width:280px"><div class="mono" style="font-size:11px;margin-bottom:3px">${esc(p.stage)}${p.detail ? ' — ' + esc(p.detail) : ''}${spin}</div>` +
+    `<div style="height:6px;border-radius:4px;background:rgba(255,255,255,.08);overflow:hidden">` +
+    `<div style="height:100%;width:${p.total > 0 ? pct + '%' : '30%'};border-radius:4px;background:var(--amber)${p.total > 0 ? '' : ';animation:slide 1.2s infinite linear'}"></div></div></div>` +
+    `<style>@keyframes slide{0%{margin-left:-30%}100%{margin-left:100%}}</style>`;
+}
 function gb(b) { b = +b || 0; return b >= 1e9 ? (b/1e9).toFixed(1)+' GB' : Math.round(b/1e6)+' MB'; }
 function esc(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 
@@ -227,7 +236,7 @@ async function load() {
       : '<div class="empty">No jobs yet — try <code>weave run --map "SELECT … FROM input" files…</code></div>';
     // models
     document.getElementById('models').innerHTML = st.models.length ? '<table><tr><th>model</th><th></th></tr>' +
-      st.models.map(m => `<tr><td><div>${esc(m.name)} <span class="mono">${esc(m.mode||'')}</span></div><div style="margin:4px 0">${pill(m.state)}</div><div class="mono">${(m.nodes||[]).map(n=>esc(n.node_name)).join(', ')}</div>${(m.warnings||[]).map(w=>`<div class="mono">⚠ ${esc(w)}</div>`).join('')}</td>` +
+      st.models.map(m => `<tr><td><div>${esc(m.name)} <span class="mono">${esc(m.mode||'')}</span></div><div style="margin:4px 0">${pill(m.state)}</div>${progBar(m.progress)}<div class="mono">${(m.nodes||[]).map(n=>esc(n.node_name)).join(', ')}</div>${(m.warnings||[]).map(w=>`<div class="mono">⚠ ${esc(w)}</div>`).join('')}</td>` +
         `<td class="rowbtns"><button class="danger" onclick="stopModel('${esc(m.name)}')">Stop</button></td></tr>`).join('') + '</table>'
       : '<div class="empty">Nothing serving — <code>weave serve-model &lt;model.gguf&gt; --name NAME</code></div>';
     // pending

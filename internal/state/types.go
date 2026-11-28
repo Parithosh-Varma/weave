@@ -286,6 +286,17 @@ type ModelStatus struct {
 	TokensOut  int64       `json:"tokens_out"`
 	Throughput float64     `json:"tok_per_sec"`
 	LastError  string      `json:"last_error,omitempty"`
+	Progress   *ModelProgress `json:"progress,omitempty"`
+}
+
+// ModelProgress is machine-readable deploy progress for loading bars.
+// Stage is one of: planning|fetching|starting|loading|ready|failed.
+type ModelProgress struct {
+	Stage     string    `json:"stage"`
+	Detail    string    `json:"detail,omitempty"`
+	Done      int       `json:"done"`
+	Total     int       `json:"total"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type ModelNode struct {

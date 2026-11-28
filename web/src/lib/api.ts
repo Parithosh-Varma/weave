@@ -78,6 +78,14 @@ export interface ModelNode {
   node_name: string;
 }
 
+export interface ModelProgress {
+  stage: string;
+  detail?: string;
+  done: number;
+  total: number;
+  updated_at: string;
+}
+
 export interface ModelStatus {
   name: string;
   mode: string;
@@ -85,6 +93,7 @@ export interface ModelStatus {
   nodes: ModelNode[];
   warnings?: string[];
   est_tps?: number;
+  progress?: ModelProgress;
 }
 
 export interface PendingNode {

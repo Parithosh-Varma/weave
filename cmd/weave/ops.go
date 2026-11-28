@@ -161,3 +161,28 @@ func paused(n map[string]any) string {
 	}
 	return ""
 }
+
+func cmdPause(args []string) error {
+	fs := flag.NewFlagSet("pause", flag.ExitOnError)
+	head := fs.String("head", "", "head URL")
+	_ = fs.Parse(args)
+	if fs.NArg() == 0 {
+		return fmt.Errorf("usage: weave %s <node-id>  (see `weave nodes`)", os.Args[1])
+	}
+	c, err := newClient(*head)
+	if err != nil {
+		return err
+	}
+	action := os.Args[1]
+	if action != "pause" && action != "resume" {
+		return fmt.Errorf("unknown action %q", action)
+	}
+	for _, id := range fs.Args() {
+		var out map[string]any
+		if err := c.do("POST", "/api/v1/nodes/"+id+"/"+action, nil, &out); err != nil {
+			return fmt.Errorf("%s %s: %w", action, shortID(id), err)
+		}
+		fmt.Printf("%s %sd\n", shortID(id), action)
+	}
+	return nil
+}

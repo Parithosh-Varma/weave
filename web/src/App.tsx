@@ -453,6 +453,19 @@ export default function App() {
                                 <span className="font-data text-xs text-muted-foreground">≈{m.est_tps.toFixed(1)} tok/s</span>
                               )}
                             </div>
+                            {m.progress && m.progress.stage !== 'ready' && (
+                              <div className="my-2 max-w-[280px]">
+                                <div className="font-data mb-1 text-[11px] text-muted-foreground">
+                                  {m.progress.stage}{m.progress.detail ? ` — ${m.progress.detail}` : ''}{m.progress.stage === 'loading' ? ' (working…)' : ''}
+                                </div>
+                                <div className="h-1.5 overflow-hidden rounded-full bg-white/10">
+                                  <div
+                                    className="h-full rounded-full bg-weave-amber transition-[width]"
+                                    style={{ width: `${m.progress.total > 0 ? Math.min(100, Math.round((100 * m.progress.done) / m.progress.total)) : 25}%` }}
+                                  />
+                                </div>
+                              </div>
+                            )}
                             <div className="font-data text-xs text-muted-foreground">
                               {(m.nodes || []).map((n) => n.node_name).join(', ')}
                             </div>
