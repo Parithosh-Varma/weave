@@ -109,6 +109,9 @@ func (c *ServeController) holdersOf(hash string) []string {
 }
 
 // candidates builds planner input from the pool view + self.
+// Paused nodes opted out of work (serving is work) and stale nodes
+// (no heartbeat for 30s) are excluded: planning replicas onto them
+// only produces failed deployments.
 func (c *ServeController) candidates() []model.Candidate {
 	a := c.a
 	var out []model.Candidate
@@ -116,6 +119,12 @@ func (c *ServeController) candidates() []model.Candidate {
 	if a.sched != nil {
 		for _, n := range a.sched.Nodes() {
 			seen[n.ID] = true
+			if n.Paused {
+				continue
+			}
+			if time.Since(n.LastSeen) > 30*time.Second {
+				continue
+			}
 			out = append(out, candidateOf(n, a.cfg.NodeID, a.linksSnapshot()))
 		}
 	}

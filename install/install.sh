@@ -71,9 +71,10 @@ log "platform: ${OS}/${ARCH} -> duckdb asset ${ASSET}"
 # ---- 2. Go check: prefer system Go, never install it ----
 need_cmd go "Install Go >= 1.24 from your package manager or https://go.dev/dl/ then re-run."
 GOVER="$(go version | awk '{print $3}')"          # e.g. go1.24.3
-GONUM="$(printf '%s' "${GOVER#go}" | awk -F. '{printf "%d%03d", $1, $2}')"
-[ "${GONUM}" -ge 10024 ] || abort "Go ${GOVER} too old; need >= 1.24 (go.mod declares 1.26)."
-if [ "${GONUM}" -lt 10026 ]; then
+GOMAJ="$(printf '%s' "${GOVER#go}" | cut -d. -f1)"
+GOMIN="$(printf '%s' "${GOVER#go}" | cut -d. -f2)"
+[ "${GOMAJ:-0}" -gt 1 ] || [ "${GOMAJ:-0}" -eq 1 -a "${GOMIN:-0}" -ge 24 ] || abort "Go ${GOVER} too old; need >= 1.24 (go.mod declares 1.26)."
+if [ "${GOMAJ:-0}" -eq 1 -a "${GOMIN:-0}" -lt 26 ]; then
   log "warning: Go ${GOVER} < 1.26 (go.mod). Build may fail; prefer Go 1.26+."
 fi
 log "go: ${GOVER} ($(command -v go))"

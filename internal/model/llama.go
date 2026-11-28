@@ -37,6 +37,7 @@ type Proc struct {
 }
 
 func NewManager(llamaDir, workDir string) *Manager {
+	_ = os.MkdirAll(workDir, 0o700)
 	return &Manager{LlamaDir: llamaDir, WorkDir: workDir, procs: map[string]*Proc{}}
 }
 

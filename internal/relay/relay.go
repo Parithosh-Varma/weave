@@ -207,7 +207,10 @@ func (w *WSConn) startPing(every time.Duration) {
 		t := time.NewTicker(every)
 		defer t.Stop()
 		for range t.C {
-			if err := w.c.WriteControl(websocket.PingMessage, nil, time.Now().Add(10*time.Second)); err != nil {
+			w.wmu.Lock()
+			err := w.c.WriteControl(websocket.PingMessage, nil, time.Now().Add(10*time.Second))
+			w.wmu.Unlock()
+			if err != nil {
 				return
 			}
 		}
@@ -244,6 +247,7 @@ type nodeConn struct {
 	want     string
 	ws       *websocket.Conn
 	send     chan frame
+	wmu      sync.Mutex // serializes ALL websocket writes (data + ping)
 	done     chan struct{}
 	closeOne sync.Once
 	paired   atomicBool
@@ -376,9 +380,17 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 func (s *Server) takeWaiter(c *cluster, nc *nodeConn) *nodeConn {
 	c.httpMu.Lock()
 	defer c.httpMu.Unlock()
-	// 1. The exact node we asked for, if it has a parked connection.
+	alive := func(w *nodeConn) bool {
+		select {
+		case <-w.done:
+			return false // closing/replaced connection: never hand it out
+		default:
+			return true
+		}
+	}
+	// 1. The exact node we asked for, if it has a LIVE parked connection.
 	for _, w := range c.waiting {
-		if w == nc || w.id == nc.id {
+		if w == nc || w.id == nc.id || !alive(w) {
 			continue
 		}
 		if nc.want != "" && w.id == nc.want {
@@ -387,17 +399,17 @@ func (s *Server) takeWaiter(c *cluster, nc *nodeConn) *nodeConn {
 	}
 	// 2. A waiter specifically waiting for us.
 	for _, w := range c.waiting {
-		if w == nc || w.id == nc.id {
+		if w == nc || w.id == nc.id || !alive(w) {
 			continue
 		}
 		if w.want != "" && w.want == nc.id {
 			return s.removeWaiter(c, w)
 		}
 	}
-	// 3. Any parked (want=="") waiter. Last resort: without this, a node
+	// 3. Any live parked (want=="") waiter. Last resort: without this, a node
 	// with no inbound connectivity could never be reached.
 	for _, w := range c.waiting {
-		if w == nc || w.id == nc.id {
+		if w == nc || w.id == nc.id || !alive(w) {
 			continue
 		}
 		if w.want == "" {
@@ -455,7 +467,10 @@ func (nc *nodeConn) writeLoop() {
 			if f.text {
 				t = websocket.TextMessage
 			}
-			if err := nc.ws.WriteMessage(t, f.data); err != nil {
+			nc.wmu.Lock()
+			err := nc.ws.WriteMessage(t, f.data)
+			nc.wmu.Unlock()
+			if err != nil {
 				nc.close()
 				return
 			}
@@ -471,7 +486,10 @@ func (nc *nodeConn) pingLoop() {
 	for {
 		select {
 		case <-t.C:
-			if err := nc.ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(10*time.Second)); err != nil {
+			nc.wmu.Lock()
+			err := nc.ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(10*time.Second))
+			nc.wmu.Unlock()
+			if err != nil {
 				nc.close()
 				return
 			}
