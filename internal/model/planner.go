@@ -72,7 +72,7 @@ func PlanPlacement(modelName string, sizeBytes uint64, cands []Candidate, wantRe
 			c := full[0]
 			tps := baseTPS(c.Backend)
 			p := &Plan{Mode: "single", EstTPS: tps,
-				Explain: fmt.Sprintf("%s fits on %s (%s, %s free), so it runs there whole.",
+				Explain: fmt.Sprintf("%s fits on %s (%s, %s free), so it runs there in full.",
 					modelName, c.NodeName, c.Backend, gb(c.MemBytes))}
 			p.Nodes = []PlanNode{{NodeID: c.NodeID, NodeName: c.NodeName, Layers: 1, Role: "main"}}
 			return p, nil
