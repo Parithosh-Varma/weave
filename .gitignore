@@ -1,0 +1,20 @@
+# Binaries (build with: go build ./...)
+/weave
+/weave-debug
+/weave-fleet
+/weave-relay
+*.test
+*.out
+
+# Local agent state / scratch
+.weave/
+fleet.json
+
+# Tooling
+.opencode/
+.DS_Store
+
+# Editor
+.idea/
+.vscode/
+*.swp

@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Weave</title>
+<style>
+:root { color-scheme: light dark; }
+body { font-family: -apple-system, system-ui, sans-serif; margin: 0; padding: 16px; max-width: 1100px; }
+h1 { font-size: 20px; margin: 0 0 4px; }
+.sub { color: #888; font-size: 13px; margin-bottom: 16px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+.card { border: 1px solid #ccc; border-radius: 10px; padding: 12px; }
+.card h2 { font-size: 15px; margin: 0 0 8px; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+td, th { text-align: left; padding: 4px 6px; border-bottom: 1px solid #ddd; }
+.pill { display: inline-block; padding: 1px 8px; border-radius: 20px; font-size: 12px; }
+.ok { background: #d4edda; color: #155724; }
+.warn { background: #fff3cd; color: #856404; }
+.bad { background: #f8d7da; color: #721c24; }
+.dim { background: #e2e3e5; color: #383d41; }
+button { font-size: 12px; margin: 1px 2px; }
+pre { font-size: 12px; overflow-x: auto; background: #f4f4f4; padding: 8px; border-radius: 6px; }
+#bar { position: sticky; top: 0; background: inherit; padding: 8px 0; border-bottom: 1px solid #ccc; margin-bottom: 12px; }
+input[type=text] { width: 320px; }
+.mono { font-family: ui-monospace, monospace; font-size: 12px; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <h1>Weave</h1>
+  <div class="sub" id="cluster">connecting…</div>
+  <label title="On the head machine, copy admin_token from ~/.weave/config.json. (`weave token` prints a join token for new nodes, not this.)">admin token <input type="text" id="tok" placeholder="head ~/.weave/config.json → admin_token"></label>
+  <button onclick="saveTok()">save</button>
+  <button onclick="load()">refresh</button>
+  <span id="err" style="color:red"></span>
+</div>
+<div class="grid">
+  <div class="card"><h2>Nodes</h2><div id="nodes">…</div></div>
+  <div class="card"><h2>Jobs</h2><div id="jobs">…</div></div>
+  <div class="card"><h2>Models</h2><div id="models">…</div></div>
+  <div class="card"><h2>Pending approvals</h2><div id="pending">…</div></div>
+</div>
+<div class="card" style="margin-top:12px"><h2>Links</h2><div id="links">…</div></div>
+<div class="card" style="margin-top:12px"><h2>Job detail</h2>
+  <input type="text" id="jobid" placeholder="job id"> <button onclick="jobDetail()">show</button>
+  <div id="jobdetail"></div>
+</div>
+<script>
+let base = location.origin;
+function tok() { return localStorage.getItem('weave_tok') || ''; }
+// Allow ?token= in the URL (the API also accepts it as a query param).
+try { const q = new URLSearchParams(location.search).get('token'); if (q) localStorage.setItem('weave_tok', q); } catch (e) {}
+function saveTok() { localStorage.setItem('weave_tok', document.getElementById('tok').value.trim()); load(); }
+document.getElementById('tok').value = tok();
+async function api(path, opts={}) {
+  opts.headers = Object.assign({'Authorization': 'Bearer ' + tok()}, opts.headers||{});
+  const r = await fetch(base + path, opts);
+  if (r.status === 401) throw new Error('bad admin token — copy admin_token from the head ~/.weave/config.json');
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.status);
+  return j;
+}
+function pill(t) {
+  const c = {ready:'ok', done:'ok', running:'warn', queued:'dim', starting:'warn', degraded:'warn', failed:'bad', canceled:'dim', stopped:'dim'}[t] || 'dim';
+  return `<span class="pill ${c}">${t}</span>`;
+}
+async function load() {
+  document.getElementById('err').textContent = '';
+  try {
+    const st = await api('/api/v1/state');
+    document.getElementById('cluster').textContent =
+      `${st.cluster.name || st.cluster.id} · head ${st.self} · leader ${st.leader}${st.is_leader?' (this node)':''} · ${st.nodes.length} node(s)`;
+    document.getElementById('nodes').innerHTML = '<table><tr><th>node</th><th>class</th><th>cpu</th><th>mem free</th><th>path</th><th></th></tr>' +
+      st.nodes.map(n => {
+        const alive = (Date.now()/1000 - 0) < 1e12; // server stamps `now`
+        const stale = st.now - 0 > 0 && n.last_seen ? '' : '';
+        return `<tr><td>${n.name}<br><span class="mono">${n.id}${n.id===st.self?' (self)':''}</span></td>` +
+        `<td>${n.class}</td><td>${(n.load.cpu_percent||0).toFixed(0)}% (${n.load.tasks_running} tasks)</td>` +
+        `<td>${((n.load.mem_free||0)/1e9).toFixed(1)} GB</td><td>${n.path||'?'}${n.paused?' · paused':''}</td>` +
+        `<td><button onclick="pauseNode('${n.id}',${!n.paused})">${n.paused?'resume':'pause'}</button> <button onclick="removeNode('${n.id}')">remove</button></td></tr>`;
+      }).join('') + '</table>';
+    document.getElementById('jobs').innerHTML = st.jobs.length ? '<table><tr><th>job</th><th>state</th><th></th></tr>' +
+      st.jobs.slice(0,20).map(j => `<tr><td>${j.name}<br><span class="mono">${j.id}</span></td><td>${pill(j.state)}</td>` +
+        `<td>${j.state==='running'||j.state==='queued' ? `<button onclick="cancelJob('${j.id}')">cancel</button>`:''} <button onclick="showJob('${j.id}')">detail</button></td></tr>`).join('') + '</table>' : 'no jobs yet — try <span class="mono">weave run</span>';
+    document.getElementById('models').innerHTML = st.models.length ? '<table><tr><th>model</th><th>mode</th><th>state</th><th>nodes</th><th></th></tr>' +
+      st.models.map(m => `<tr><td>${m.name}</td><td>${m.mode}</td><td>${pill(m.state)}</td><td>${(m.nodes||[]).map(n=>n.node_name).join(', ')}</td>` +
+        `<td><button onclick="stopModel('${m.name}')">stop</button></td></tr>`).join('') + '</table>' : 'no models serving';
+    const pend = await api('/api/v1/pending');
+    document.getElementById('pending').innerHTML = pend.length ? '<table>' +
+      pend.map(p => `<tr><td>${p.name||p.id}<br><span class="mono">${p.id} · ${p.fingerprint}</span></td><td><button onclick="approve('${p.id}')">approve</button></td></tr>`).join('') + '</table>' : 'none';
+    const linkRows = [];
+    st.nodes.forEach(n => { Object.entries(n.links||{}).forEach(([peer, lq]) => {
+      if (n.id < peer) linkRows.push(`<tr><td>${n.name} ↔ ${peer.slice(0,10)}</td><td>${lq.path}</td><td>${(lq.rtt_ms||0).toFixed(1)} ms</td><td>${(lq.mbps||0).toFixed(0)} Mbps</td></tr>`);
+    });});
+    document.getElementById('links').innerHTML = linkRows.length ? '<table><tr><th>pair</th><th>path</th><th>rtt</th><th>bw</th></tr>'+linkRows.join('')+'</table>' : 'no measurements yet (probed every 30s)';
+  } catch(e) { document.getElementById('err').textContent = e.message; }
+}
+async function approve(id) { await api('/api/v1/nodes/'+encodeURIComponent(id)+'/approve', {method:'POST'}); load(); }
+async function pauseNode(id, p) { await api('/api/v1/nodes/'+encodeURIComponent(id)+(p?'/pause':'/resume'), {method:'POST'}); load(); }
+async function removeNode(id) { if (!confirm('Revoke and remove node '+id+'? It must re-join to return.')) return; await api('/api/v1/nodes/'+encodeURIComponent(id), {method:'DELETE'}); load(); }
+async function cancelJob(id) { await api('/api/v1/jobs/'+encodeURIComponent(id)+'/cancel', {method:'POST'}); load(); }
+async function stopModel(name) { await api('/api/v1/models/'+encodeURIComponent(name), {method:'DELETE'}); load(); }
+function showJob(id) { document.getElementById('jobid').value = id; jobDetail(); }
+async function jobDetail() {
+  const id = document.getElementById('jobid').value.trim();
+  if (!id) return;
+  try {
+    const d = await api('/api/v1/jobs/'+id);
+    const j = d.job;
+    document.getElementById('jobdetail').innerHTML =
+      `<p>${j.name} ${pill(j.state)} ${j.error?('— '+j.error):''}</p>` +
+      '<table><tr><th>task</th><th>node</th><th>state</th><th>rows</th><th>ms</th><th>error</th></tr>' +
+      (d.tasks||[]).map(t => `<tr><td class="mono">${t.id}</td><td>${t.node_name||t.node_id||'—'}</td><td>${pill(t.state)}</td><td>${t.output_rows||''}</td><td>${t.duration_ms||''}</td><td>${t.error||''}</td></tr>`).join('') + '</table>' +
+      (j.events||[]).map(e => `<div>[${e.at}] ${e.level}: ${e.message}</div>`).join('');
+  } catch(e) { document.getElementById('jobdetail').textContent = e.message; }
+}
+load(); setInterval(load, 5000);
+</script>
+</body>
+</html>

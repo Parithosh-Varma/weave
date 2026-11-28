@@ -1,0 +1,13 @@
+# Weave relay on Cloudflare Workers.
+# Deploy: cd relay && wrangler deploy   (needs `wrangler login` first)
+# Point a cluster at it: weave init --relay https://weave-relay.<acct>.workers.dev
+name = "weave-relay"
+main = "worker.js"
+compatibility_date = "2026-09-01"
+
+[durable_objects]
+bindings = [{ name = "RELAY_CLUSTERS", class_name = "RelayCluster" }]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RelayCluster"]

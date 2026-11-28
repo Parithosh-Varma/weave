@@ -1,0 +1,594 @@
+package node
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/parithosh-varma/weave/internal/model"
+	"github.com/parithosh-varma/weave/internal/sched"
+	"github.com/parithosh-varma/weave/internal/state"
+)
+
+// LlamaPin is written into cluster info so nodes can verify they match.
+var LlamaPin = "a386950136a817a6e0368446922a48431920103c"
+
+type deployment struct {
+	spec     state.ServeSpec
+	status   state.ModelStatus
+	forwards []*model.Forwarder
+}
+
+type ServeController struct {
+	a          *Agent
+	mu         sync.Mutex
+	deploys    map[string]*deployment
+	holders    map[string][]string // blob hash -> node IDs
+	statusByID map[string]string   // internal proc id -> deployment
+	epForwards map[string]*epFwd
+}
+
+func NewServeController(a *Agent) *ServeController {
+	return &ServeController{a: a, deploys: map[string]*deployment{}, holders: map[string][]string{}, statusByID: map[string]string{}}
+}
+
+// ---- model endpoint resolution ----
+
+// EndpointFor returns a local URL serving the OpenAI API for a deployment,
+// creating tunnel forwards for remote replicas as needed.
+func (c *ServeController) EndpointFor(name string) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	d, ok := c.deploys[name]
+	if !ok {
+		return "", fmt.Errorf("no such model: %s", name)
+	}
+	if d.status.Endpoint != "" {
+		return d.status.Endpoint, nil
+	}
+	// Replica mode: pick the first ready replica; forward remote ones.
+	for _, mn := range d.status.Nodes {
+		if mn.State != "ready" {
+			continue
+		}
+		if mn.NodeID == c.a.cfg.NodeID {
+			return fmt.Sprintf("http://127.0.0.1:%d", mn.Port), nil
+		}
+		key := name + "@" + mn.NodeID
+		if fw, ok := c.epForwards[key]; ok {
+			return fmt.Sprintf("http://127.0.0.1:%d", fw.port), nil
+		}
+		peerID, rpcPort := mn.NodeID, mn.Port
+		fw, fport, err := model.Forward(func() (net.Conn, error) {
+			p, err := c.a.pm.Ensure(c.a.ctx, peerID)
+			if err != nil {
+				return nil, err
+			}
+			return p.Tunnel(fmt.Sprintf("127.0.0.1:%d", rpcPort))
+		})
+		if err != nil {
+			continue
+		}
+		if c.epForwards == nil {
+			c.epForwards = map[string]*epFwd{}
+		}
+		c.epForwards[key] = &epFwd{fw: fw, port: fport}
+		return fmt.Sprintf("http://127.0.0.1:%d", fport), nil
+	}
+	return "", fmt.Errorf("model %s has no ready endpoint (%s)", name, d.status.State)
+}
+
+type epFwd struct {
+	fw   *model.Forwarder
+	port int
+}
+
+func (c *ServeController) NoteHolder(hash, node string) {
+	if hash == "" || node == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, h := range c.holders[hash] {
+		if h == node {
+			return
+		}
+	}
+	c.holders[hash] = append(c.holders[hash], node)
+}
+
+func (c *ServeController) holdersOf(hash string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string{}, c.holders[hash]...)
+}
+
+// candidates builds planner input from the pool view + self.
+func (c *ServeController) candidates() []model.Candidate {
+	a := c.a
+	var out []model.Candidate
+	seen := map[string]bool{}
+	if a.sched != nil {
+		for _, n := range a.sched.Nodes() {
+			seen[n.ID] = true
+			out = append(out, candidateOf(n, a.cfg.NodeID, a.linksSnapshot()))
+		}
+	}
+	if !seen[a.cfg.NodeID] {
+		n := a.runtimeNode()
+		out = append(out, candidateOf(&n, a.cfg.NodeID, nil))
+	}
+	return out
+}
+
+func candidateOf(n *state.RuntimeNode, selfID string, selfLinks map[string]state.LinkQuality) model.Candidate {
+	c := model.Candidate{NodeID: n.ID, NodeName: n.Name, MemBytes: n.EffectiveMem(),
+		Backend: "cpu", IsHead: n.ID == selfID, Mbps: 1e18}
+	for _, ac := range n.HW.Accels {
+		switch ac.Kind {
+		case state.AccelMetal:
+			c.Backend = "metal"
+		case state.AccelCUDA:
+			c.Backend = "cuda"
+		case state.AccelROCm:
+			c.Backend = "rocm"
+		}
+	}
+	if lq, ok := n.Links[selfID]; ok && lq.Known() {
+		c.RTTMs, c.Mbps = lq.RTTMs, lq.Mbps
+	} else if lq, ok := selfLinks[n.ID]; ok && lq.Known() {
+		c.RTTMs, c.Mbps = lq.RTTMs, lq.Mbps
+	}
+	if c.IsHead {
+		c.RTTMs, c.Mbps = 0, 1e18
+	}
+	return c
+}
+
+type DeployRequest struct {
+	Name       string `json:"name"`
+	GGUF       string `json:"gguf"`
+	GGUFName   string `json:"gguf_name"`
+	SizeBytes  uint64 `json:"size_bytes"`
+	Replicas   int    `json:"replicas"`
+	ContextLen int    `json:"context_len"`
+	Force      bool   `json:"force"`
+}
+
+// Deploy plans and starts a model. Without Force, warnings abort with the
+// plan so the caller can show it and ask for confirmation.
+func (c *ServeController) Deploy(req DeployRequest) (*state.ModelStatus, error) {
+	a := c.a
+	if !a.isLeader() {
+		return nil, fmt.Errorf("not the leader")
+	}
+	if req.ContextLen <= 0 {
+		req.ContextLen = 4096
+	}
+	cands := c.candidates()
+	plan, err := model.PlanPlacement(req.Name, req.SizeBytes, cands, req.Replicas)
+	if err != nil {
+		return nil, err
+	}
+	if len(plan.Warnings) > 0 && !req.Force {
+		return nil, &PlanWarning{Plan: planExplain(plan), Warnings: plan.Warnings, EstTPS: plan.EstTPS}
+	}
+	spec := state.ServeSpec{Model: req.Name, GGUF: req.GGUF, GGUFName: req.GGUFName,
+		SizeBytes: req.SizeBytes, Mode: plan.Mode, ContextLen: req.ContextLen,
+		Plan: planExplain(plan), Warnings: plan.Warnings, EstTokensPerSec: plan.EstTPS}
+	st := &state.ModelStatus{Name: req.Name, Mode: plan.Mode, State: "starting",
+		Plan: spec.Plan, Warnings: spec.Warnings, EstTPS: spec.EstTokensPerSec, StartedAt: time.Now().UTC()}
+	d := &deployment{spec: spec, status: *st}
+	c.mu.Lock()
+	c.deploys[req.Name] = d
+	c.mu.Unlock()
+
+	if err := c.startDeployment(d, plan); err != nil {
+		d.status.State, d.status.Error = "failed", err.Error()
+		c.saveStatus(d)
+		return &d.status, err
+	}
+	d.status.State = "ready"
+	c.saveStatus(d)
+	return &d.status, nil
+}
+
+type PlanWarning struct {
+	Plan     string
+	Warnings []string
+	EstTPS   float64
+}
+
+func (e *PlanWarning) Error() string {
+	return "planner warns: " + e.Warnings[0]
+}
+
+func planExplain(p *model.Plan) string { return p.Explain }
+
+func (c *ServeController) startDeployment(d *deployment, plan *model.Plan) error {
+	a := c.a
+	switch plan.Mode {
+	case "single", "replicas":
+		for _, pn := range plan.Nodes {
+			port, err := c.startRemote(pn.NodeID, pn.NodeName, "replica", d.spec)
+			if err != nil {
+				statusNote(&d.status, fmt.Sprintf("replica on %s failed: %v", pn.NodeName, err))
+				continue
+			}
+			d.status.Nodes = append(d.status.Nodes, state.ModelNode{
+				NodeID: pn.NodeID, NodeName: pn.NodeName, Role: "replica", State: "ready", Port: port})
+		}
+		if len(d.status.Nodes) == 0 {
+			return fmt.Errorf("no replica could start")
+		}
+		if len(d.status.Nodes) < len(plan.Nodes) {
+			d.status.State = "degraded"
+		}
+	case "sharded":
+		// Start an rpc-server on every shard node, then the main server here.
+		var backends []string
+		var splits []string
+		for _, pn := range plan.Nodes {
+			if pn.NodeID == a.cfg.NodeID {
+				port := freePort()
+				unreg := a.allowTunnelPort(port)
+				_ = unreg
+				proc, err := a.models.StartRPC(a.ctx, "rpc_"+d.spec.Model, port, 4)
+				if err != nil {
+					return fmt.Errorf("local rpc-server: %w", err)
+				}
+				_ = proc
+				fw, fport, err := model.Forward(func() (net.Conn, error) {
+					return net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+				})
+				if err != nil {
+					return err
+				}
+				d.forwards = append(d.forwards, fw)
+				backends = append(backends, fmt.Sprintf("127.0.0.1:%d", fport))
+				d.status.Nodes = append(d.status.Nodes, state.ModelNode{
+					NodeID: pn.NodeID, NodeName: pn.NodeName, Role: "main+shard", State: "ready", Port: port})
+			} else {
+				port, err := c.startRemote(pn.NodeID, pn.NodeName, "rpc", d.spec)
+				if err != nil {
+					return fmt.Errorf("rpc on %s: %w", pn.NodeName, err)
+				}
+				peerID, rpcPort := pn.NodeID, port
+				fw, fport, err := model.Forward(func() (net.Conn, error) {
+					p, err := a.pm.Ensure(a.ctx, peerID)
+					if err != nil {
+						return nil, err
+					}
+					return p.Tunnel(fmt.Sprintf("127.0.0.1:%d", rpcPort))
+				})
+				if err != nil {
+					return err
+				}
+				d.forwards = append(d.forwards, fw)
+				backends = append(backends, fmt.Sprintf("127.0.0.1:%d", fport))
+				d.status.Nodes = append(d.status.Nodes, state.ModelNode{
+					NodeID: pn.NodeID, NodeName: pn.NodeName, Role: "shard", State: "ready", Port: port})
+			}
+			splits = append(splits, fmt.Sprintf("%.2f", pn.Layers))
+		}
+		// Fetch weights locally for the main server.
+		if err := a.fetchBlobFromAny(d.spec.GGUF); err != nil {
+			return fmt.Errorf("fetch weights: %w", err)
+		}
+		mainPort := 18080
+		proc, err := a.models.StartServer(a.ctx, "main_"+d.spec.Model, a.cas.Path(d.spec.GGUF),
+			mainPort, d.spec.ContextLen, backends, joinStr(splits, ","), 4)
+		if err != nil {
+			return fmt.Errorf("main server: %w", err)
+		}
+		_ = proc
+		d.status.Endpoint = fmt.Sprintf("http://127.0.0.1:%d", mainPort)
+	}
+	return nil
+}
+
+func joinStr(s []string, sep string) string {
+	out := ""
+	for i, v := range s {
+		if i > 0 {
+			out += sep
+		}
+		out += v
+	}
+	return out
+}
+
+// startRemote starts a replica or rpc-server on a peer via the internal API.
+func (c *ServeController) startRemote(nodeID, nodeName, kind string, spec state.ServeSpec) (int, error) {
+	a := c.a
+	if nodeID == a.cfg.NodeID {
+		return c.startLocal(kind, spec)
+	}
+	var resp struct {
+		OK    bool   `json:"ok"`
+		Port  int    `json:"port"`
+		Error string `json:"error"`
+	}
+	err := a.callPeer(a.ctx, nodeID, "/internal/model/start", map[string]any{
+		"id": spec.Model, "kind": kind, "gguf": spec.GGUF,
+		"sources": c.holdersOf(spec.GGUF), "ctx_len": spec.ContextLen,
+	}, &resp)
+	if err != nil {
+		return 0, err
+	}
+	if !resp.OK {
+		return 0, fmt.Errorf("%s", resp.Error)
+	}
+	return resp.Port, nil
+}
+
+func (c *ServeController) startLocal(kind string, spec state.ServeSpec) (int, error) {
+	a := c.a
+	if err := a.fetchBlobFromAny(spec.GGUF); err != nil {
+		return 0, err
+	}
+	port := freePort()
+	if kind == "rpc" {
+		unreg := a.allowTunnelPort(port)
+		_ = unreg
+		_, err := a.models.StartRPC(a.ctx, "rpc_"+spec.Model, port, 4)
+		return port, err
+	}
+	_, err := a.models.StartServer(a.ctx, "replica_"+spec.Model, a.cas.Path(spec.GGUF),
+		port, spec.ContextLen, nil, "", 4)
+	return port, err
+}
+
+func (c *ServeController) saveStatus(d *deployment) {
+	b, _ := json.Marshal(d.status)
+	if c.a.store != nil {
+		_ = c.a.store.Put("model/"+d.spec.Model, b)
+	}
+}
+
+// Models returns live deployment statuses.
+func (c *ServeController) Models() []state.ModelStatus {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := []state.ModelStatus{}
+	for _, d := range c.deploys {
+		out = append(out, d.status)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func (c *ServeController) Get(name string) *state.ModelStatus {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if d, ok := c.deploys[name]; ok {
+		st := d.status
+		return &st
+	}
+	return nil
+}
+
+// StopDeployment stops a model everywhere.
+func (c *ServeController) StopDeployment(name string) error {
+	c.mu.Lock()
+	d, ok := c.deploys[name]
+	c.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("no such model: %s", name)
+	}
+	a := c.a
+	for _, n := range d.status.Nodes {
+		if n.NodeID == a.cfg.NodeID {
+			a.models.Stop("replica_" + name)
+			a.models.Stop("main_" + name)
+			a.models.Stop("rpc_" + name)
+		} else {
+			_ = a.callPeer(a.ctx, n.NodeID, "/internal/model/stop", map[string]any{"id": name}, nil)
+		}
+	}
+	for _, f := range d.forwards {
+		f.Close()
+	}
+	d.status.State = "stopped"
+	c.saveStatus(d)
+	c.mu.Lock()
+	delete(c.deploys, name)
+	c.mu.Unlock()
+	return nil
+}
+
+// HealthCheck probes deployments; called every 10s on the leader.
+func (c *ServeController) HealthCheck() {
+	c.mu.Lock()
+	names := make([]string, 0, len(c.deploys))
+	for n := range c.deploys {
+		names = append(names, n)
+	}
+	c.mu.Unlock()
+	for _, name := range names {
+		c.checkOne(name)
+	}
+}
+
+func (c *ServeController) checkOne(name string) {
+	c.mu.Lock()
+	d, ok := c.deploys[name]
+	c.mu.Unlock()
+	if !ok {
+		return
+	}
+	a := c.a
+	alive := map[string]bool{}
+	for _, n := range a.sched.Nodes() {
+		alive[n.ID] = true
+	}
+	alive[a.cfg.NodeID] = true
+	changed := false
+	for i, mn := range d.status.Nodes {
+		if !alive[mn.NodeID] && mn.State == "ready" {
+			d.status.Nodes[i].State = "lost"
+			d.status.LastError = fmt.Sprintf("%s left the cluster", mn.NodeName)
+			changed = true
+		}
+	}
+	nReady := 0
+	for _, mn := range d.status.Nodes {
+		if mn.State == "ready" {
+			nReady++
+		}
+	}
+	want := len(d.status.Nodes)
+	prev := d.status.State
+	switch {
+	case nReady == 0:
+		d.status.State = "failed"
+	case nReady < want:
+		d.status.State = "degraded"
+	default:
+		if prev == "degraded" || prev == "starting" {
+			d.status.State = "ready"
+		}
+	}
+	if d.status.State != prev {
+		changed = true
+	}
+	if changed {
+		c.saveStatus(d)
+	}
+}
+
+// ---- internal model RPC handlers (run on every node) ----
+
+func (a *Agent) handleModelStart(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	var req struct {
+		ID      string   `json:"id"`
+		Kind    string   `json:"kind"`
+		GGUF    string   `json:"gguf"`
+		Sources []string `json:"sources"`
+		CtxLen  int      `json:"ctx_len"`
+	}
+	if json.Unmarshal(body, &req) != nil || req.GGUF == "" {
+		http.Error(w, "bad model start", 400)
+		return
+	}
+	if !a.cas.Has(req.GGUF) {
+		var ferr error
+		for _, h := range append(req.Sources, a.leaderID()) {
+			if h == "" || h == a.cfg.NodeID {
+				continue
+			}
+			if ferr = a.fetchBlobFrom(r.Context(), h, req.GGUF); ferr == nil {
+				break
+			}
+		}
+		if !a.cas.Has(req.GGUF) {
+			writeJSON(w, map[string]any{"ok": false, "error": fmt.Sprintf("weights unavailable: %v", ferr)})
+			return
+		}
+	}
+	port := freePort()
+	if req.Kind == "rpc" {
+		unreg := a.allowTunnelPort(port)
+		_ = unreg
+		if _, err := a.models.StartRPC(r.Context(), "rpc_"+req.ID, port, 4); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+	} else {
+		if _, err := a.models.StartServer(r.Context(), "replica_"+req.ID, a.cas.Path(req.GGUF),
+			port, ifZero(req.CtxLen, 4096), nil, "", 4); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+	}
+	a.serve.statusByID[req.ID] = req.Kind
+	writeJSON(w, map[string]any{"ok": true, "port": port})
+}
+
+func (a *Agent) handleModelStop(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	var req struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(body, &req)
+	a.models.Stop("replica_" + req.ID)
+	a.models.Stop("rpc_" + req.ID)
+	a.models.Stop("main_" + req.ID)
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (a *Agent) handleModelStatus(w http.ResponseWriter, r *http.Request) {
+	type item struct {
+		ID    string   `json:"id"`
+		Kind  string   `json:"kind"`
+		Alive bool     `json:"alive"`
+		Log   []string `json:"log"`
+	}
+	var out []item
+	for id, kind := range a.serve.statusByID {
+		p := a.models.Get("replica_" + id)
+		if kind == "rpc" {
+			p = a.models.Get("rpc_" + id)
+		}
+		it := item{ID: id, Kind: kind}
+		if p != nil {
+			it.Alive = true
+			it.Log = p.Tail(5)
+		}
+		out = append(out, it)
+	}
+	writeJSON(w, out)
+}
+
+func (a *Agent) handleModelLogs(w http.ResponseWriter, r *http.Request) {
+	id := r.URL.Query().Get("id")
+	p := a.models.Get("replica_" + id)
+	if p == nil {
+		p = a.models.Get("main_" + id)
+	}
+	if p == nil {
+		p = a.models.Get("rpc_" + id)
+	}
+	if p == nil {
+		http.Error(w, "no such process", 404)
+		return
+	}
+	writeJSON(w, map[string]any{"log": p.Tail(100)})
+}
+
+func (a *Agent) handleModelUp(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+func ifZero(v, d int) int {
+	if v <= 0 {
+		return d
+	}
+	return v
+}
+
+func freePort() int {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 18080
+	}
+	defer ln.Close()
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
+// statusNote appends a note to the status record.
+func statusNote(s *state.ModelStatus, msg string) {
+	if s.LastError == "" {
+		s.LastError = msg
+	} else {
+		s.LastError += "; " + msg
+	}
+}
+
+var _ = sched.HeartbeatResp{}
