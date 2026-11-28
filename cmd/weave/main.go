@@ -10,7 +10,9 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -277,8 +279,38 @@ func cmdToken(args []string) error {
 		t.Relay = cfg.RelayURL
 	}
 	t.AdminURL = seeds[0]
-	fmt.Println(t.Encode())
+	token := t.Encode()
+	fmt.Println(token)
+	// One-command UX: put the full paste-ready join line on the clipboard
+	// so the owner never hand-assembles it (and never pastes the token
+	// with shell metacharacters around it).
+	cmd := "curl -fsSL https://raw.githubusercontent.com/Parithosh-Varma/weave/main/install/join.sh | bash -s -- " + token
+	if copyToClipboard(cmd) {
+		fmt.Fprintln(os.Stderr, "full join command copied to clipboard — paste it on the new machine")
+	}
 	return nil
+}
+
+// copyToClipboard is best-effort (pbcopy / xclip / wl-copy / clip).
+// It never fails the command; it just skips quietly.
+func copyToClipboard(s string) bool {
+	var c *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		c = exec.Command("pbcopy")
+	case "windows":
+		c = exec.Command("clip")
+	default:
+		if _, err := exec.LookPath("wl-copy"); err == nil {
+			c = exec.Command("wl-copy")
+		} else if _, err := exec.LookPath("xclip"); err == nil {
+			c = exec.Command("xclip", "-selection", "clipboard")
+		} else {
+			return false
+		}
+	}
+	c.Stdin = strings.NewReader(s)
+	return c.Run() == nil
 }
 
 func localPublic(cfg *config.Config) string {
