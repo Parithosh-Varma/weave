@@ -261,10 +261,15 @@ func cmdInit(args []string) error {
 func cmdToken(args []string) error {
 	fs := flag.NewFlagSet("token", flag.ExitOnError)
 	lanOnly := fs.Bool("lan-only", false, "omit the relay URL (LAN joins only)")
+	admin := fs.Bool("admin", false, "print the admin token (dashboard/API) instead of a join token")
 	_ = fs.Parse(args)
 	cfg, err := config.Load()
 	if err != nil {
 		return err
+	}
+	if *admin {
+		fmt.Println(cfg.AdminToken)
+		return nil
 	}
 	seeds := []string{fmt.Sprintf("http://%s", localPublic(cfg))}
 	t := identity.JoinToken{
