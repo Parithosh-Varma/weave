@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"time"
 )
@@ -14,31 +15,56 @@ func cmdServeModel(args []string) error {
 	fs := flag.NewFlagSet("serve-model", flag.ExitOnError)
 	head := fs.String("head", "", "head URL")
 	name := fs.String("name", "", "model name for /v1 (default: file base)")
+	hashOnly := fs.String("hash", "", "serve a blob already in the cluster store (skips upload)")
 	replicas := fs.Int("replicas", 0, "force N replicas (default: planner decides)")
 	ctxLen := fs.Int("ctx", 4096, "context length")
 	force := fs.Bool("force", false, "run even if the planner warns it will be slow")
 	_ = fs.Parse(args)
-	if fs.NArg() == 0 {
-		return fmt.Errorf("usage: weave serve-model <model.gguf> --name NAME [--replicas N] [--force]")
+	if fs.NArg() == 0 && *hashOnly == "" {
+		return fmt.Errorf("usage: weave serve-model <model.gguf> --name NAME [--replicas N] [--force]\n   or: weave serve-model --hash <blob> --name NAME [...] (blob already in store)")
 	}
 	path := fs.Arg(0)
 	mname := *name
 	if mname == "" {
-		mname = baseNoExt(path)
+		if *hashOnly != "" {
+			mname = (*hashOnly)[:12]
+		} else {
+			mname = baseNoExt(path)
+		}
 	}
 	c, err := newClient(*head)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("uploading %s…\n", path)
-	hash, size, err := putFile(c, path)
-	if err != nil {
-		return err
+	var hash string
+	var size int64
+	var ggufName string
+	if *hashOnly != "" {
+		hash = *hashOnly
+		ggufName = mname + ".gguf"
+		// The blob is already in the store; just read its size.
+		req, _ := http.NewRequest("HEAD", c.base+"/api/v1/blobs/"+hash, nil)
+		req.Header.Set("Authorization", "Bearer "+c.token)
+		resp, err := c.http.Do(req)
+		if err != nil || resp.StatusCode != 200 {
+			return fmt.Errorf("blob %s is not on the head; upload the file first", hash[:12])
+		}
+		resp.Body.Close()
+		fmt.Sscanf(resp.Header.Get("X-Weave-Blob-Size"), "%d", &size)
+		fmt.Printf("weights %s (%s, already in store)\n", hash[:12], gb(float64(size)))
+	} else {
+		fmt.Printf("uploading %s…\n", path)
+		var err error
+		hash, size, err = putFile(c, path)
+		if err != nil {
+			return err
+		}
+		ggufName = baseName(path)
+		fmt.Printf("weights %s (%s)\n", hash[:12], gb(float64(size)))
 	}
-	fmt.Printf("weights %s (%s)\n", hash[:12], gb(float64(size)))
 	var st map[string]any
 	err = c.do("POST", "/api/v1/models", map[string]any{
-		"name": mname, "gguf": hash, "gguf_name": baseName(path),
+		"name": mname, "gguf": hash, "gguf_name": ggufName,
 		"size_bytes": size, "replicas": *replicas, "context_len": *ctxLen, "force": *force,
 	}, &st)
 	if err != nil {

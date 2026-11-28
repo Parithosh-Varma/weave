@@ -1,0 +1,28 @@
+function _importDeferProxy(e) {
+  var t;
+  function r() {
+    return !1;
+  }
+  function n(r) {
+    return function (n, o, f) {
+      return r("then" === o || o && "string" != typeof o ? n : t || (t = e()), o, f);
+    };
+  }
+  return new Proxy({
+    __proto__: null
+  }, {
+    defineProperty: r,
+    deleteProperty: r,
+    get: n(Reflect.get),
+    getOwnPropertyDescriptor: n(Reflect.getOwnPropertyDescriptor),
+    isExtensible: r,
+    has: n(Reflect.has),
+    ownKeys: n(Reflect.ownKeys),
+    preventExtensions: function preventExtensions() {
+      return !0;
+    },
+    set: r,
+    setPrototypeOf: r
+  });
+}
+export { _importDeferProxy as default };

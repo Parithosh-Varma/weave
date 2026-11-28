@@ -3,7 +3,6 @@
 package api
 
 import (
-	"embed"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,11 +13,6 @@ import (
 	"github.com/parithosh-varma/weave/internal/node"
 	"github.com/parithosh-varma/weave/internal/state"
 )
-
-//go:embed dashboard.html
-var dashboardHTML string
-
-var _ = embed.FS{}
 
 type Server struct {
 	agent *node.Agent
@@ -281,7 +275,8 @@ func (s *Server) handleBlobs(w http.ResponseWriter, r *http.Request) {
 	case "GET":
 		http.ServeFile(w, r, s.agent.CAS().Path(hash))
 	case "HEAD":
-		if s.agent.CAS().Has(hash) {
+		if size := s.agent.CAS().Size(hash); size >= 0 {
+			w.Header().Set("X-Weave-Blob-Size", fmt.Sprint(size))
 			w.WriteHeader(200)
 		} else {
 			w.WriteHeader(404)

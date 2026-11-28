@@ -4,12 +4,25 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httputil"
 	"strings"
 
 	"github.com/parithosh-varma/weave/internal/node"
+	"github.com/parithosh-varma/weave/web"
 )
+
+// distFS is the committed dashboard bundle (web/dist) rooted for serving.
+// It is nil only if the bundle was never built; the handler reports that
+// with the fix instead of a bare 404.
+var distFS = func() fs.FS {
+	sub, err := fs.Sub(web.Dist, "dist")
+	if err != nil {
+		return nil
+	}
+	return sub
+}()
 
 // ---- models ----
 
@@ -176,10 +189,38 @@ func oaiProxy(target string) (*httputil.ReverseProxy, error) {
 }
 
 func (s *Server) handleDash(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/" {
+	// Only the SPA entrypoint and its bundled assets are served here. The
+	// mux routes /api/* and /v1/* first, so those stay byte-identical;
+	// anything else under `/` is a 404, same as before.
+	p := strings.TrimPrefix(r.URL.Path, "/")
+	if p == "" {
+		p = "index.html"
+	}
+	if p != "index.html" && !strings.HasPrefix(p, "assets/") {
 		http.NotFound(w, r)
 		return
 	}
-	w.Header().Set("content-type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(dashboardHTML))
+	if distFS == nil {
+		writeErr(w, 500, "dashboard bundle missing; run `cd web && npm run build` and rebuild the binary")
+		return
+	}
+	data, err := fs.ReadFile(distFS, p)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	ct := "application/octet-stream"
+	switch {
+	case strings.HasSuffix(p, ".html"):
+		ct = "text/html; charset=utf-8"
+	case strings.HasSuffix(p, ".js"):
+		ct = "text/javascript; charset=utf-8"
+	case strings.HasSuffix(p, ".css"):
+		ct = "text/css; charset=utf-8"
+	case strings.HasSuffix(p, ".svg"):
+		ct = "image/svg+xml"
+	}
+	w.Header().Set("content-type", ct)
+	w.Header().Set("cache-control", "no-store")
+	_, _ = w.Write(data)
 }
