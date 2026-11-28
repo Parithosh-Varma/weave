@@ -152,7 +152,9 @@ func (s *Server) handleOAIProxy(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 503, err.Error())
 		return
 	}
-	rp, err := oaiProxy(target + r.URL.Path)
+	// NOTE: target must be bare (no path): SingleHostReverseProxy joins
+	// the target path with the incoming request path itself.
+	rp, err := oaiProxy(target)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

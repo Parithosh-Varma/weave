@@ -5,102 +5,251 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Weave</title>
 <style>
-:root { color-scheme: light dark; }
-body { font-family: -apple-system, system-ui, sans-serif; margin: 0; padding: 16px; max-width: 1100px; }
-h1 { font-size: 20px; margin: 0 0 4px; }
-.sub { color: #888; font-size: 13px; margin-bottom: 16px; }
-.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
-.card { border: 1px solid #ccc; border-radius: 10px; padding: 12px; }
-.card h2 { font-size: 15px; margin: 0 0 8px; }
+:root {
+  --bg: #0D0E12;
+  --panel: #14161C;
+  --panel2: #191C25;
+  --ink: #F2EFE6;
+  --dim: #9BA0B4;
+  --faint: #5B6072;
+  --line: rgba(255,255,255,.09);
+  --amber: #FFB224;
+  --iris: #8B7CFF;
+  --green: #3ED598;
+  --red: #FF6B6B;
+  --serif: ui-serif, "New York Large", "New York", Georgia, serif;
+  --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font-family: var(--sans); font-size: 14px; line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: var(--iris); }
+button, input[type=text] { font: inherit; }
+:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+
+/* ---------- top bar ---------- */
+.top {
+  display: flex; align-items: center; gap: 16px;
+  padding: 14px 28px; border-bottom: 1px solid var(--line);
+  position: sticky; top: 0; background: rgba(13,14,18,.92);
+  backdrop-filter: blur(8px); z-index: 10;
+}
+.wordmark { font-weight: 800; letter-spacing: .28em; font-size: 15px; }
+.wordmark em { font-style: normal; color: var(--amber); }
+.cluster { color: var(--dim); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.top .spacer { flex: 1; }
+.auth { display: flex; gap: 8px; align-items: center; }
+input[type=text] {
+  background: var(--panel); border: 1px solid var(--line); color: var(--ink);
+  border-radius: 8px; padding: 7px 10px; width: 250px;
+}
+input[type=text]::placeholder { color: var(--faint); }
+button {
+  background: transparent; color: var(--ink);
+  border: 1px solid var(--line); border-radius: 8px;
+  padding: 7px 12px; cursor: pointer; transition: border-color .15s, background .15s;
+}
+button:hover { border-color: var(--amber); background: rgba(255,178,36,.08); }
+button.primary { background: var(--amber); border-color: var(--amber); color: #171204; font-weight: 600; }
+button.primary:hover { background: #ffc14d; }
+button.danger:hover { border-color: var(--red); background: rgba(255,107,107,.08); }
+#err { color: var(--red); font-size: 13px; }
+
+/* ---------- hero / mesh ---------- */
+.hero {
+  position: relative; border-bottom: 1px solid var(--line);
+  padding: 34px 28px 30px; overflow: hidden;
+}
+.hero h1 {
+  font-family: var(--serif); font-weight: 500;
+  font-size: clamp(34px, 5vw, 58px); line-height: 1.02;
+  margin: 0 0 6px; letter-spacing: -.01em; max-width: 12em;
+}
+.hero h1 .n { color: var(--amber); }
+.hero .sub { color: var(--dim); font-size: 13px; margin-bottom: 18px; }
+.totals { display: flex; gap: 34px; flex-wrap: wrap; }
+.total .v { font-family: var(--serif); font-size: 30px; }
+.total .v small { font-size: 15px; color: var(--dim); font-family: var(--sans); }
+.total .k { color: var(--faint); font-size: 11px; letter-spacing: .14em; text-transform: uppercase; margin-top: 2px; }
+#mesh { position: absolute; inset: 0; width: 100%; height: 100%; opacity: .9; pointer-events: none; }
+.hero .inner { position: relative; }
+
+/* ---------- content grid ---------- */
+.wrap { padding: 22px 28px 60px; max-width: 1240px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 14px; }
+.card {
+  background: var(--panel); border: 1px solid var(--line);
+  border-radius: 14px; padding: 16px 18px;
+}
+.card > h2 {
+  font-size: 11px; letter-spacing: .18em; text-transform: uppercase;
+  color: var(--faint); margin: 0 0 12px; font-weight: 600;
+}
 table { border-collapse: collapse; width: 100%; font-size: 13px; }
-td, th { text-align: left; padding: 4px 6px; border-bottom: 1px solid #ddd; }
-.pill { display: inline-block; padding: 1px 8px; border-radius: 20px; font-size: 12px; }
-.ok { background: #d4edda; color: #155724; }
-.warn { background: #fff3cd; color: #856404; }
-.bad { background: #f8d7da; color: #721c24; }
-.dim { background: #e2e3e5; color: #383d41; }
-button { font-size: 12px; margin: 1px 2px; }
-pre { font-size: 12px; overflow-x: auto; background: #f4f4f4; padding: 8px; border-radius: 6px; }
-#bar { position: sticky; top: 0; background: inherit; padding: 8px 0; border-bottom: 1px solid #ccc; margin-bottom: 12px; }
-input[type=text] { width: 320px; }
-.mono { font-family: ui-monospace, monospace; font-size: 12px; }
+td, th { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+tr:last-child td { border-bottom: none; }
+th { color: var(--faint); font-weight: 500; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
+.mono { font-family: var(--mono); font-size: 12px; color: var(--dim); }
+.num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.pill {
+  display: inline-block; padding: 2px 10px; border-radius: 20px;
+  font-size: 11.5px; font-weight: 600; letter-spacing: .02em;
+  border: 1px solid transparent; white-space: nowrap;
+}
+.pill.ok, .pill.ready, .pill.done { color: var(--green); border-color: rgba(62,213,152,.4); background: rgba(62,213,152,.08); }
+.pill.warn, .pill.running, .pill.degraded, .pill.queued, .pill.starting { color: var(--amber); border-color: rgba(255,178,36,.4); background: rgba(255,178,36,.08); }
+.pill.bad, .pill.failed { color: var(--red); border-color: rgba(255,107,107,.4); background: rgba(255,107,107,.08); }
+.pill.dim, .pill.canceled, .pill.stopped, .pill.paused { color: var(--dim); border-color: var(--line); }
+.rowbtns { white-space: nowrap; text-align: right; }
+.rowbtns button { font-size: 12px; padding: 4px 9px; margin: 1px 2px; }
+pre {
+  font-family: var(--mono); font-size: 12px; overflow-x: auto;
+  background: var(--panel2); padding: 10px 12px; border-radius: 8px;
+  border: 1px solid var(--line); color: var(--dim);
+}
+.empty { color: var(--faint); font-size: 13px; padding: 8px 0; }
+.empty code { font-family: var(--mono); color: var(--dim); }
+.legend { display: flex; gap: 16px; color: var(--dim); font-size: 12px; margin-top: 10px; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+.ev { color: var(--dim); font-size: 12.5px; padding: 3px 0; border-bottom: 1px dashed var(--line); }
+.ev b { font-weight: 600; }
+.ev.warn b { color: var(--amber); } .ev.error b { color: var(--red); }
+.detail-head { display: flex; gap: 10px; align-items: baseline; margin: 6px 0 10px; flex-wrap: wrap; }
+.detail-head .t { font-family: var(--serif); font-size: 20px; }
+.jobbar { display: flex; gap: 8px; margin: 12px 0; }
+footer { color: var(--faint); font-size: 12px; padding: 0 28px 30px; }
+@media (max-width: 640px) {
+  .top, .hero, .wrap { padding-left: 16px; padding-right: 16px; }
+  input[type=text] { width: 150px; }
+  .auth label { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; }
+}
 </style>
 </head>
 <body>
-<div id="bar">
-  <h1>Weave</h1>
-  <div class="sub" id="cluster">connecting…</div>
-  <label title="On the head machine, copy admin_token from ~/.weave/config.json. (`weave token` prints a join token for new nodes, not this.)">admin token <input type="text" id="tok" placeholder="head ~/.weave/config.json → admin_token"></label>
-  <button onclick="saveTok()">save</button>
-  <button onclick="load()">refresh</button>
-  <span id="err" style="color:red"></span>
+<header class="top">
+  <div class="wordmark">WEAVE<em>.</em></div>
+  <div class="cluster" id="cluster">connecting…</div>
+  <div class="spacer"></div>
+  <div class="auth">
+    <label for="tok" class="mono" style="color:var(--faint)">admin token</label>
+    <input type="text" id="tok" placeholder="paste admin_token" autocomplete="off" spellcheck="false">
+    <button onclick="saveTok()" class="primary">Save</button>
+    <button onclick="load()" title="refresh">↻</button>
+  </div>
+</header>
+<div id="err" style="padding:0 28px"></div>
+
+<section class="hero">
+  <canvas id="mesh" aria-hidden="true"></canvas>
+  <div class="inner">
+    <h1 id="headline">Your computers, <span class="n">one computer.</span></h1>
+    <div class="sub" id="heroSub">pool overview</div>
+    <div class="totals" id="totals"></div>
+  </div>
+</section>
+
+<div class="wrap">
+  <div class="grid">
+    <div class="card"><h2>Nodes</h2><div id="nodes">…</div></div>
+    <div class="card"><h2>Jobs</h2><div id="jobs">…</div></div>
+    <div class="card"><h2>Models</h2><div id="models">…</div></div>
+    <div class="card"><h2>Approvals</h2><div id="pending">…</div></div>
+  </div>
+  <div class="card" style="margin-top:14px"><h2>Links</h2><div id="links">…</div>
+    <div class="legend"><span><span class="dot" style="background:var(--iris)"></span>direct / lan</span><span><span class="dot" style="background:var(--amber)"></span>relay</span><span><span class="dot" style="background:var(--green)"></span>local</span></div>
+  </div>
+  <div class="card" style="margin-top:14px"><h2>Job detail</h2>
+    <div class="jobbar"><input type="text" id="jobid" placeholder="job id" style="flex:1"><button onclick="jobDetail()">Show</button></div>
+    <div id="jobdetail"><div class="empty">Pick a job above to inspect its tasks and event log.</div></div>
+  </div>
 </div>
-<div class="grid">
-  <div class="card"><h2>Nodes</h2><div id="nodes">…</div></div>
-  <div class="card"><h2>Jobs</h2><div id="jobs">…</div></div>
-  <div class="card"><h2>Models</h2><div id="models">…</div></div>
-  <div class="card"><h2>Pending approvals</h2><div id="pending">…</div></div>
-</div>
-<div class="card" style="margin-top:12px"><h2>Links</h2><div id="links">…</div></div>
-<div class="card" style="margin-top:12px"><h2>Job detail</h2>
-  <input type="text" id="jobid" placeholder="job id"> <button onclick="jobDetail()">show</button>
-  <div id="jobdetail"></div>
-</div>
+<footer>Weave — one pool, many machines. Status this page: live from the head API.</footer>
+
 <script>
 let base = location.origin;
+let MESH = { nodes: [], edges: [] };
 function tok() { return localStorage.getItem('weave_tok') || ''; }
-// Allow ?token= in the URL (the API also accepts it as a query param).
-try { const q = new URLSearchParams(location.search).get('token'); if (q) localStorage.setItem('weave_tok', q); } catch (e) {}
 function saveTok() { localStorage.setItem('weave_tok', document.getElementById('tok').value.trim()); load(); }
 document.getElementById('tok').value = tok();
+(function(){ const q = new URLSearchParams(location.search).get('token'); if (q && !tok()) { localStorage.setItem('weave_tok', q); document.getElementById('tok').value = q; } })();
 async function api(path, opts={}) {
   opts.headers = Object.assign({'Authorization': 'Bearer ' + tok()}, opts.headers||{});
   const r = await fetch(base + path, opts);
-  if (r.status === 401) throw new Error('bad admin token — copy admin_token from the head ~/.weave/config.json');
+  if (r.status === 401) throw new Error('rejected — paste the head admin_token (config.json), not the join token');
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || r.status);
   return j;
 }
 function pill(t) {
-  const c = {ready:'ok', done:'ok', running:'warn', queued:'dim', starting:'warn', degraded:'warn', failed:'bad', canceled:'dim', stopped:'dim'}[t] || 'dim';
+  const c = {ready:'ok', done:'ok', running:'warn', queued:'warn', starting:'warn', degraded:'warn', down:'bad', lost:'bad', failed:'bad', canceled:'dim', stopped:'dim', paused:'dim'}[t] || 'dim';
   return `<span class="pill ${c}">${t}</span>`;
 }
+function gb(b) { b = +b || 0; return b >= 1e9 ? (b/1e9).toFixed(1)+' GB' : Math.round(b/1e6)+' MB'; }
+function esc(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
 async function load() {
   document.getElementById('err').textContent = '';
   try {
     const st = await api('/api/v1/state');
+    const alive = st.nodes.filter(n => (st.now - 0) >= 0); // server stamps `now`
     document.getElementById('cluster').textContent =
-      `${st.cluster.name || st.cluster.id} · head ${st.self} · leader ${st.leader}${st.is_leader?' (this node)':''} · ${st.nodes.length} node(s)`;
-    document.getElementById('nodes').innerHTML = '<table><tr><th>node</th><th>class</th><th>cpu</th><th>mem free</th><th>path</th><th></th></tr>' +
-      st.nodes.map(n => {
-        const alive = (Date.now()/1000 - 0) < 1e12; // server stamps `now`
-        const stale = st.now - 0 > 0 && n.last_seen ? '' : '';
-        return `<tr><td>${n.name}<br><span class="mono">${n.id}${n.id===st.self?' (self)':''}</span></td>` +
-        `<td>${n.class}</td><td>${(n.load.cpu_percent||0).toFixed(0)}% (${n.load.tasks_running} tasks)</td>` +
-        `<td>${((n.load.mem_free||0)/1e9).toFixed(1)} GB</td><td>${n.path||'?'}${n.paused?' · paused':''}</td>` +
-        `<td><button onclick="pauseNode('${n.id}',${!n.paused})">${n.paused?'resume':'pause'}</button> <button onclick="removeNode('${n.id}')">remove</button></td></tr>`;
-      }).join('') + '</table>';
-    document.getElementById('jobs').innerHTML = st.jobs.length ? '<table><tr><th>job</th><th>state</th><th></th></tr>' +
-      st.jobs.slice(0,20).map(j => `<tr><td>${j.name}<br><span class="mono">${j.id}</span></td><td>${pill(j.state)}</td>` +
-        `<td>${j.state==='running'||j.state==='queued' ? `<button onclick="cancelJob('${j.id}')">cancel</button>`:''} <button onclick="showJob('${j.id}')">detail</button></td></tr>`).join('') + '</table>' : 'no jobs yet — try <span class="mono">weave run</span>';
-    document.getElementById('models').innerHTML = st.models.length ? '<table><tr><th>model</th><th>mode</th><th>state</th><th>nodes</th><th></th></tr>' +
-      st.models.map(m => `<tr><td>${m.name}</td><td>${m.mode}</td><td>${pill(m.state)}</td><td>${(m.nodes||[]).map(n=>n.node_name).join(', ')}</td>` +
-        `<td><button onclick="stopModel('${m.name}')">stop</button></td></tr>`).join('') + '</table>' : 'no models serving';
+      `${st.cluster.name || st.cluster.id} · ${st.nodes.length} node${st.nodes.length===1?'':'s'} · head ${shortId(st.self)}${st.is_leader ? '' : ' · following ' + shortId(st.leader)}`;
+    // hero totals
+    const cores = st.nodes.reduce((a,n) => a + (+((n.hw||{}).cores||0)), 0);
+    const mem = st.nodes.reduce((a,n) => a + (+((n.hw||{}).mem_total||0)), 0);
+    const running = st.jobs.filter(j => j.state==='running'||j.state==='queued').length;
+    document.getElementById('totals').innerHTML =
+      total(st.nodes.length, '', 'nodes') + total(cores, '', 'cores') +
+      total((mem/1e9).toFixed(0), '<small>GB</small>', 'ram pooled') +
+      total(running, '', 'jobs live') + total(st.models.filter(m=>m.state==='ready').length, '', 'models live');
+    document.getElementById('heroSub').textContent =
+      `leader ${shortId(st.leader)}${st.is_leader ? ' · this node' : ''} · updated just now`;
+    MESH = meshModel(st);
+    drawMesh();
+    // nodes
+    document.getElementById('nodes').innerHTML = st.nodes.length ? '<table><tr><th>node</th><th>load</th><th></th></tr>' +
+      st.nodes.map(n => `<tr><td><div>${esc(n.name)}${n.id===st.self?' · self':''}</div><div class="mono">${esc(n.id)} · ${esc(n.class)}${n.paused?' · paused':''}</div><div class="mono">${esc(n.path||'?')}</div></td>` +
+        `<td class="num">${(n.load.cpu_percent||0).toFixed(0)}%<br><span class="mono">${n.load.tasks_running||0} tasks · ${gb(n.load.mem_free)} free</span></td>` +
+        `<td class="rowbtns"><button onclick="pauseNode('${n.id}',${!n.paused})">${n.paused?'Resume':'Pause'}</button><button class="danger" onclick="removeNode('${n.id}','${esc(n.name)}')">Remove</button></td></tr>`).join('') + '</table>'
+      : '<div class="empty">No nodes yet.</div>';
+    // jobs
+    const live = st.jobs.slice(0, 12);
+    document.getElementById('jobs').innerHTML = st.jobs.length ? '<table><tr><th>job</th><th></th></tr>' +
+      live.map(j => `<tr><td><div>${esc(j.name)}</div><div class="mono">${esc(j.id)}</div><div style="margin-top:4px">${pill(j.state)}${j.error ? ` <span class="mono">${esc(j.error.slice(0,80))}</span>` : ''}</div></td>` +
+        `<td class="rowbtns"><button onclick="showJob('${j.id}')">Detail</button>${(j.state==='running'||j.state==='queued') ? `<button class="danger" onclick="cancelJob('${j.id}')">Stop</button>` : ''}</td></tr>`).join('') + '</table>'
+      : '<div class="empty">No jobs yet — try <code>weave run --map "SELECT … FROM input" files…</code></div>';
+    // models
+    document.getElementById('models').innerHTML = st.models.length ? '<table><tr><th>model</th><th></th></tr>' +
+      st.models.map(m => `<tr><td><div>${esc(m.name)} <span class="mono">${esc(m.mode||'')}</span></div><div style="margin:4px 0">${pill(m.state)}</div><div class="mono">${(m.nodes||[]).map(n=>esc(n.node_name)).join(', ')}</div>${(m.warnings||[]).map(w=>`<div class="mono">⚠ ${esc(w)}</div>`).join('')}</td>` +
+        `<td class="rowbtns"><button class="danger" onclick="stopModel('${esc(m.name)}')">Stop</button></td></tr>`).join('') + '</table>'
+      : '<div class="empty">Nothing serving — <code>weave serve-model &lt;model.gguf&gt; --name NAME</code></div>';
+    // pending
     const pend = await api('/api/v1/pending');
     document.getElementById('pending').innerHTML = pend.length ? '<table>' +
-      pend.map(p => `<tr><td>${p.name||p.id}<br><span class="mono">${p.id} · ${p.fingerprint}</span></td><td><button onclick="approve('${p.id}')">approve</button></td></tr>`).join('') + '</table>' : 'none';
-    const linkRows = [];
+      pend.map(p => `<tr><td><div>${esc(p.name||p.id)}</div><div class="mono">${esc(p.id)} · ${esc(p.fingerprint||'')}</div></td><td class="rowbtns"><button class="primary" onclick="approve('${p.id}')">Approve</button></td></tr>`).join('') + '</table>'
+      : '<div class="empty">No join requests waiting.</div>';
+    // links
+    const rows = [];
     st.nodes.forEach(n => { Object.entries(n.links||{}).forEach(([peer, lq]) => {
-      if (n.id < peer) linkRows.push(`<tr><td>${n.name} ↔ ${peer.slice(0,10)}</td><td>${lq.path}</td><td>${(lq.rtt_ms||0).toFixed(1)} ms</td><td>${(lq.mbps||0).toFixed(0)} Mbps</td></tr>`);
+      if (n.id < peer) rows.push(`<tr><td class="mono">${esc(n.name)} ↔ ${esc(peer.slice(0,12))}</td><td class="mono">${esc(lq.path||'?')}</td><td class="num">${(lq.rtt_ms||0).toFixed(1)} ms</td><td class="num">${(lq.mbps||0).toFixed(0)} Mb/s</td></tr>`);
     });});
-    document.getElementById('links').innerHTML = linkRows.length ? '<table><tr><th>pair</th><th>path</th><th>rtt</th><th>bw</th></tr>'+linkRows.join('')+'</table>' : 'no measurements yet (probed every 30s)';
+    document.getElementById('links').innerHTML = rows.length ? '<table><tr><th>pair</th><th>path</th><th>rtt</th><th>bw</th></tr>'+rows.join('')+'</table>' : '<div class="empty">No measurements yet — probed every 30s.</div>';
   } catch(e) { document.getElementById('err').textContent = e.message; }
 }
-async function approve(id) { await api('/api/v1/nodes/'+encodeURIComponent(id)+'/approve', {method:'POST'}); load(); }
-async function pauseNode(id, p) { await api('/api/v1/nodes/'+encodeURIComponent(id)+(p?'/pause':'/resume'), {method:'POST'}); load(); }
-async function removeNode(id) { if (!confirm('Revoke and remove node '+id+'? It must re-join to return.')) return; await api('/api/v1/nodes/'+encodeURIComponent(id), {method:'DELETE'}); load(); }
-async function cancelJob(id) { await api('/api/v1/jobs/'+encodeURIComponent(id)+'/cancel', {method:'POST'}); load(); }
-async function stopModel(name) { await api('/api/v1/models/'+encodeURIComponent(name), {method:'DELETE'}); load(); }
+function total(v, unit, k) { return `<div class="total"><div class="v">${v} ${unit||''}</div><div class="k">${k}</div></div>`; }
+function shortId(s) { s = String(s||''); return s.length > 12 ? s.slice(0,12) : s; }
+async function approve(id) { await api('/api/v1/nodes/'+id+'/approve', {method:'POST'}); load(); }
+async function pauseNode(id, p) { await api('/api/v1/nodes/'+id+(p?'/pause':'/resume'), {method:'POST'}); load(); }
+async function removeNode(id, name) { if (confirm(`Remove ${name} from the cluster? Its certificate is revoked and its work is requeued.`)) { await api('/api/v1/nodes/'+id, {method:'DELETE'}); load(); } }
+async function cancelJob(id) { if (confirm('Stop this job? Running tasks are revoked.')) { await api('/api/v1/jobs/'+id+'/cancel', {method:'POST'}); load(); } }
+async function stopModel(name) { if (confirm(`Stop model ${name}?`)) { await api('/api/v1/models/'+encodeURIComponent(name), {method:'DELETE'}); load(); } }
 function showJob(id) { document.getElementById('jobid').value = id; jobDetail(); }
 async function jobDetail() {
   const id = document.getElementById('jobid').value.trim();
@@ -109,13 +258,68 @@ async function jobDetail() {
     const d = await api('/api/v1/jobs/'+id);
     const j = d.job;
     document.getElementById('jobdetail').innerHTML =
-      `<p>${j.name} ${pill(j.state)} ${j.error?('— '+j.error):''}</p>` +
-      '<table><tr><th>task</th><th>node</th><th>state</th><th>rows</th><th>ms</th><th>error</th></tr>' +
-      (d.tasks||[]).map(t => `<tr><td class="mono">${t.id}</td><td>${t.node_name||t.node_id||'—'}</td><td>${pill(t.state)}</td><td>${t.output_rows||''}</td><td>${t.duration_ms||''}</td><td>${t.error||''}</td></tr>`).join('') + '</table>' +
-      (j.events||[]).map(e => `<div>[${e.at}] ${e.level}: ${e.message}</div>`).join('');
-  } catch(e) { document.getElementById('jobdetail').textContent = e.message; }
+      `<div class="detail-head"><span class="t">${esc(j.name)}</span>${pill(j.state)}${j.error?`<span class="mono">${esc(j.error)}</span>`:''}</div>` +
+      '<table><tr><th>task</th><th>node</th><th>state</th><th>rows</th><th>time</th><th>error</th></tr>' +
+      (d.tasks||[]).map(t => `<tr><td class="mono">${esc(t.id)}</td><td>${esc(t.node_name||t.node_id||'—')}</td><td>${pill(t.state)}</td><td class="num">${t.output_rows||''}</td><td class="num">${t.duration_ms||''}</td><td class="mono">${esc(t.error||'')}</td></tr>`).join('') + '</table>' +
+      (j.events||[]).map(e => `<div class="ev ${e.level}"><b>${e.level}</b> · ${esc(e.message)} <span class="mono">${esc(e.at||'')}</span></div>`).join('');
+  } catch(e) { document.getElementById('jobdetail').innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+
+/* ---------- mesh signature ---------- */
+function meshModel(st) {
+  const nodes = st.nodes.map((n, i) => ({ id: n.id, name: n.name, path: n.path || '', i }));
+  const byId = Object.fromEntries(nodes.map(n => [n.id, n]));
+  const edges = [];
+  st.nodes.forEach(n => { Object.entries(n.links||{}).forEach(([peer, lq]) => {
+    if (byId[peer] && n.id < peer) edges.push({ a: n.id, b: peer, path: lq.path || '' });
+  });});
+  return { nodes, edges };
+}
+function drawMesh() {
+  const cv = document.getElementById('mesh');
+  const box = cv.parentElement.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cv.width = box.width * dpr; cv.height = box.height * dpr;
+  const g = cv.getContext('2d'); g.scale(dpr, dpr);
+  const W = box.width, H = box.height;
+  const N = MESH.nodes.length;
+  const pos = {};
+  MESH.nodes.forEach((n, i) => {
+    const a = (i / Math.max(N,1)) * Math.PI * 2 - Math.PI/2;
+    pos[n.id] = { x: W*0.78 + Math.cos(a) * Math.min(W*0.16, 180), y: H*0.5 + Math.sin(a) * Math.min(H*0.34, 110) };
+  });
+  const col = p => p === 'relay' ? '#FFB224' : (p === 'local' ? '#3ED598' : '#8B7CFF');
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let t = 0;
+  function frame() {
+    g.clearRect(0, 0, W, H);
+    MESH.edges.forEach(e => {
+      const A = pos[e.a], B = pos[e.b];
+      if (!A || !B) return;
+      g.strokeStyle = col(e.path); g.globalAlpha = .55; g.lineWidth = 1.2;
+      g.setLineDash([3, 7]); g.lineDashOffset = reduce ? 0 : -t;
+      g.beginPath(); g.moveTo(A.x, A.y); g.lineTo(B.x, B.y); g.stroke();
+      g.setLineDash([]);
+    });
+    MESH.nodes.forEach(n => {
+      const P = pos[n.id]; if (!P) return;
+      const self = false;
+      g.globalAlpha = 1;
+      g.fillStyle = '#F2EFE6';
+      g.beginPath(); g.arc(P.x, P.y, 4, 0, 7); g.fill();
+      g.strokeStyle = col(n.path); g.lineWidth = 1.5;
+      g.beginPath(); g.arc(P.x, P.y, 8, 0, 7); g.stroke();
+      g.fillStyle = 'rgba(242,239,230,.55)';
+      g.font = '11px ui-monospace, monospace';
+      g.fillText((n.name || n.id).slice(0, 22), P.x + 13, P.y + 4);
+    });
+    g.globalAlpha = 1;
+    if (!reduce) { t += .35; requestAnimationFrame(frame); }
+  }
+  frame();
 }
 load(); setInterval(load, 5000);
+window.addEventListener('resize', drawMesh);
 </script>
 </body>
 </html>

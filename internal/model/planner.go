@@ -67,13 +67,16 @@ func PlanPlacement(modelName string, sizeBytes uint64, cands []Candidate, wantRe
 	}
 	sort.Slice(full, func(i, j int) bool { return full[i].MemBytes > full[j].MemBytes })
 
-	if len(full) >= 2 || (len(full) == 1 && wantReplicas <= 1 && fitsSingle(full[0], cands)) {
+	if len(full) >= 2 || len(full) == 1 {
 		if len(full) == 1 {
 			c := full[0]
 			tps := baseTPS(c.Backend)
 			p := &Plan{Mode: "single", EstTPS: tps,
 				Explain: fmt.Sprintf("%s fits on %s (%s, %s free), so it runs there in full.",
 					modelName, c.NodeName, c.Backend, gb(c.MemBytes))}
+			if wantReplicas > 1 {
+				p.Explain += fmt.Sprintf(" Only one node fits, so the requested %d replicas are not possible.", wantReplicas)
+			}
 			p.Nodes = []PlanNode{{NodeID: c.NodeID, NodeName: c.NodeName, Layers: 1, Role: "main"}}
 			return p, nil
 		}
@@ -125,15 +128,25 @@ func PlanPlacement(modelName string, sizeBytes uint64, cands []Candidate, wantRe
 	}
 	p.Nodes[0].Role = "main+shard"
 	p.TensorSplit = strings.Join(splits, ",")
-	// Network sanity: the slowest link bounds every token.
+	// Network sanity: the slowest link bounds every token. Unmeasured
+	// links are assumed hostile (50 Mbps): with no data, warning is
+	// honest and the estimate stays conservative.
 	minBW := 1e18
+	measured := true
 	var worst string
 	for _, c := range set {
 		if c.IsHead {
 			continue
 		}
-		if c.Mbps > 0 && c.Mbps < minBW {
-			minBW, worst = c.Mbps, c.NodeName
+		if c.Mbps > 0 && c.Mbps < 1e17 {
+			if c.Mbps < minBW {
+				minBW, worst = c.Mbps, c.NodeName
+			}
+		} else {
+			measured = false
+			if 50 < minBW {
+				minBW, worst = 50, c.NodeName+" (unmeasured)"
+			}
 		}
 	}
 	// Heuristic: each token ships roughly 2x the per-layer activations across
@@ -148,6 +161,10 @@ func PlanPlacement(modelName string, sizeBytes uint64, cands []Candidate, wantRe
 		p.EstTPS = bottleneck * minBW / 800
 		if p.EstTPS > bottleneck {
 			p.EstTPS = bottleneck
+		}
+		if !measured {
+			p.Warnings = append(p.Warnings,
+				"link quality to at least one shard node is unmeasured; assuming ~50 Mbps. Sharded inference may crawl — check the dashboard Links tab, or wait 30s for a probe.")
 		}
 		if minBW < 60 {
 			p.Warnings = append(p.Warnings, fmt.Sprintf(

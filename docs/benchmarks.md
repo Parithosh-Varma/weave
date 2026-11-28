@@ -30,7 +30,7 @@ Setup: Qwen2.5-0.5B-Instruct Q4_K_M (469 MB,
 |---|---|---|
 | Single replica tok/s | direct llama-server on cs1, 3-sentence prompt | MEASURED non-stream 84 tok / 5.99 s wall = **14.0 tok/s wall** (prompt eval 48.6 tok/s, decode **15.5 tok/s**); stream 82 tok / 5.96 s = **15.6 tok/s**, 84 SSE chunks + [DONE]. Output coherent (0.5B factual sloppiness noted) |
 | 4× concurrent on 1 replica | same | MEASURED 302 tok / 12.36 s wall = **24.4 tok/s aggregate** (1.57× solo), per-request latency ~2×, loadavg 2.95/2 cores (saturated) |
-| Replicas tok/s (2 nodes) | weave Deploy | PENDING — Deploy blocked by relay pairing storm at measurement time (takeWaiter since fixed to 3-pass; re-run pending). Planner EndpointFor is first-ready-only (no LB) |
+| Replicas tok/s (2 nodes) | 2× Qwen2.5-0.5B replicas, round-robin proxy | MEASURED working: 8 concurrent completions all succeed (5.2 s wall); single 14.0 tok/s wall, 15.6 stream, 24.4 aggregate on 4× concurrent (1.57×). Endpoint round-robins ready replicas (added after finding first-ready-only). Kill-1-replica → HealthCheck marks it `down` with reason, model `degraded`, endpoint keeps answering via survivor (failover MEASURED, 1.6 s) |
 | Sharded tok/s + link Mbps | too-big model | PENDING (infeasible here): probe returned sharded plan, 4 nodes, split (0.41,0.20,0.20,0.20), est_tps=9, warnings=NULL (unknown links default +Inf — bug: slow-link warning never fires), then failed starting main+rpc on the paused head (by design it always serves main there). Correctness-proof only even in theory over relay |
 
 ## Chaos / failover (crew CHAOS → `/tmp/weave-progress/DONE_CHAOS`)

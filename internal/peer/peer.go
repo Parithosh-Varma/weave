@@ -329,6 +329,25 @@ func (m *Manager) handleStream(peerID string, s net.Conn) {
 		case <-m.closed:
 			s.Close()
 		}
+	case 'B':
+		// Bandwidth probe: 4-byte big-endian length, then that many
+		// bytes to discard, then one ack byte back.
+		go func() {
+			defer s.Close()
+			var hdr [4]byte
+			if _, err := io.ReadFull(br, hdr[:]); err != nil {
+				return
+			}
+			n := int(hdr[0])<<24 | int(hdr[1])<<16 | int(hdr[2])<<8 | int(hdr[3])
+			if n < 0 || n > 64<<20 {
+				return
+			}
+			if _, err := io.CopyN(io.Discard, br, int64(n)); err != nil {
+				return
+			}
+			_, _ = s.Write([]byte{0})
+		}()
+		return
 	case 'T':
 		line, err := br.ReadString('\n')
 		if err != nil {
@@ -652,6 +671,71 @@ func (p *Peer) Tunnel(addr string) (net.Conn, error) {
 // OpenKind opens a stream of the given kind. 'R' is reserved for raft.
 func (p *Peer) OpenKind(kind byte) (net.Conn, error) {
 	return p.openStream(kind)
+}
+
+// Peers returns the IDs of currently connected peers.
+func (m *Manager) Peers() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []string
+	for id, p := range m.peers {
+		if p.alive() {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// Ping measures round-trip time over the multiplexed session.
+func (p *Peer) Ping() (time.Duration, error) {
+	p.mu.Lock()
+	sess := p.sess
+	p.mu.Unlock()
+	if sess == nil || sess.IsClosed() {
+		return 0, errors.New("peer session is closed")
+	}
+	return sess.Ping()
+}
+
+// MeasureBW sends n bytes to the peer's discard sink and returns Mbps.
+func (p *Peer) MeasureBW(n int) (float64, error) {
+	if n <= 0 || n > 64<<20 {
+		return 0, fmt.Errorf("bad probe size")
+	}
+	s, err := p.openStream('B')
+	if err != nil {
+		return 0, err
+	}
+	defer s.Close()
+	var hdr [4]byte
+	hdr[0], hdr[1], hdr[2], hdr[3] = byte(n>>24), byte(n>>16), byte(n>>8), byte(n)
+	if _, err := s.Write(hdr[:]); err != nil {
+		return 0, err
+	}
+	buf := make([]byte, 32<<10)
+	start := time.Now()
+	left := n
+	for left > 0 {
+		k := len(buf)
+		if k > left {
+			k = left
+		}
+		if _, err := s.Write(buf[:k]); err != nil {
+			return 0, err
+		}
+		left -= k
+	}
+	// Wait for the peer's ack byte.
+	ack := make([]byte, 1)
+	_ = s.SetReadDeadline(time.Now().Add(30 * time.Second))
+	if _, err := s.Read(ack); err != nil {
+		return 0, err
+	}
+	secs := time.Since(start).Seconds()
+	if secs <= 0 {
+		return 0, fmt.Errorf("clock skew")
+	}
+	return float64(n) * 8 / secs / 1e6, nil
 }
 
 // ---- plumbing ----

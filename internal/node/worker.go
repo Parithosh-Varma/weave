@@ -382,5 +382,34 @@ func (a *Agent) probeLoop() {
 }
 
 func (a *Agent) probeOnce() {
-	// RTT via yamux ping happens implicitly; bandwidth measured on demand.
+	// RTT (yamux ping) every round; bandwidth (2 MB discard probe) when
+	// unknown or older than 5 minutes. Results ride on heartbeats into
+	// the scheduler's link matrix (placement + slowness warnings).
+	for _, id := range a.pm.Peers() {
+		p := a.pm.Get(id)
+		if p == nil {
+			continue
+		}
+		rtt, err := p.Ping()
+		if err != nil {
+			continue
+		}
+		lq := state.LinkQuality{RTTMs: float64(rtt.Microseconds()) / 1000, Path: p.Path(), UpdatedAt: time.Now()}
+		a.exMu.Lock()
+		old := a.links[id]
+		a.links[id] = lq
+		needBW := old.Mbps == 0 || time.Since(old.UpdatedAt) > 5*time.Minute
+		a.exMu.Unlock()
+		if needBW {
+			if bw, err := p.MeasureBW(2 << 20); err == nil && bw > 0 {
+				a.exMu.Lock()
+				if cur, ok := a.links[id]; ok {
+					cur.Mbps = bw
+					cur.UpdatedAt = time.Now()
+					a.links[id] = cur
+				}
+				a.exMu.Unlock()
+			}
+		}
+	}
 }

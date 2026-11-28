@@ -12,8 +12,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -83,6 +85,9 @@ func (m *Manager) start(ctx context.Context, id, kind, bin string, args []string
 		old.Stop()
 		m.mu.Lock()
 	}
+	// Reap orphans from a previous agent incarnation (same machine, dead
+	// agent): the pidfile survives restarts, the in-memory map does not.
+	m.killPidfile(id)
 	ctx, cancel := context.WithCancel(ctx)
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = m.WorkDir
@@ -96,6 +101,7 @@ func (m *Manager) start(ctx context.Context, id, kind, bin string, args []string
 	p := &Proc{ID: id, Kind: kind, Cmd: cmd, Cancel: cancel}
 	m.procs[id] = p
 	m.mu.Unlock()
+	_ = os.WriteFile(m.pidfile(id), []byte(fmt.Sprint(cmd.Process.Pid)), 0o600)
 	go p.drain(stdout)
 	go p.drain(stderr)
 	go func() {
@@ -159,6 +165,39 @@ func (p *Proc) Stop() {
 	}
 }
 
+func (m *Manager) pidfile(id string) string {
+	return filepath.Join(m.WorkDir, "proc_"+sanitize(id)+".pid")
+}
+
+// killPidfile reaps a same-machine orphan from a previous agent incarnation.
+func (m *Manager) killPidfile(id string) {
+	b, err := os.ReadFile(m.pidfile(id))
+	if err != nil {
+		return
+	}
+	var pid int
+	if _, err := fmt.Sscanf(strings.TrimSpace(string(b)), "%d", &pid); err != nil || pid <= 0 {
+		return
+	}
+	if proc, err := os.FindProcess(pid); err == nil {
+		_ = proc.Kill()
+	}
+	_ = os.Remove(m.pidfile(id))
+	time.Sleep(500 * time.Millisecond)
+}
+
+func sanitize(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
+}
+
 func (m *Manager) Stop(id string) {
 	m.mu.Lock()
 	p := m.procs[id]
@@ -167,12 +206,30 @@ func (m *Manager) Stop(id string) {
 	if p != nil {
 		p.Stop()
 	}
+	// Also reap same-machine orphans the in-memory map forgot (agent restart).
+	m.killPidfile(id)
 }
 
 func (m *Manager) Get(id string) *Proc {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.procs[id]
+}
+
+// Alive reports whether the process is still running. A crashed process
+// stays in the map until reaped, so presence alone is not enough.
+func (p *Proc) Alive() bool {
+	if p == nil || p.Cmd == nil || p.Cmd.Process == nil {
+		return false
+	}
+	if p.Cmd.ProcessState != nil && p.Cmd.ProcessState.Exited() {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return true // no signal-0 probe there; reaped exits caught above
+	}
+	// Signal 0: succeeds iff the process exists and we may signal it.
+	return p.Cmd.Process.Signal(syscall.Signal(0)) == nil
 }
 
 // WaitReady polls url until 200 or timeout.
@@ -219,15 +276,20 @@ func Proxy(target string) (*httputil.ReverseProxy, error) {
 type Forwarder struct {
 	ln   net.Listener
 	done chan struct{}
+	Logf func(string, ...any)
 }
 
 // Forward dials open() for every inbound connection and splices the streams.
 func Forward(open func() (net.Conn, error)) (*Forwarder, int, error) {
+	return ForwardLog(open, nil)
+}
+
+func ForwardLog(open func() (net.Conn, error), logf func(string, ...any)) (*Forwarder, int, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, 0, err
 	}
-	f := &Forwarder{ln: ln, done: make(chan struct{})}
+	f := &Forwarder{ln: ln, done: make(chan struct{}), Logf: logf}
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -237,6 +299,9 @@ func Forward(open func() (net.Conn, error)) (*Forwarder, int, error) {
 			go func(down net.Conn) {
 				up, err := open()
 				if err != nil {
+					if f.Logf != nil {
+						f.Logf("tunnel open failed: %v", err)
+					}
 					down.Close()
 					return
 				}

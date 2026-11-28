@@ -1,6 +1,7 @@
 package node
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -22,6 +23,7 @@ type deployment struct {
 	spec     state.ServeSpec
 	status   state.ModelStatus
 	forwards []*model.Forwarder
+	rr       int
 }
 
 type ServeController struct {
@@ -40,7 +42,8 @@ func NewServeController(a *Agent) *ServeController {
 // ---- model endpoint resolution ----
 
 // EndpointFor returns a local URL serving the OpenAI API for a deployment,
-// creating tunnel forwards for remote replicas as needed.
+// creating tunnel forwards for remote replicas as needed. Ready replicas
+// are rotated round-robin so throughput scales with replica count.
 func (c *ServeController) EndpointFor(name string) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -51,26 +54,30 @@ func (c *ServeController) EndpointFor(name string) (string, error) {
 	if d.status.Endpoint != "" {
 		return d.status.Endpoint, nil
 	}
-	// Replica mode: pick the first ready replica; forward remote ones.
+	// Replica mode: collect every ready replica (creating forwards), then
+	// rotate round-robin so throughput scales with replica count.
+	var eps []string
 	for _, mn := range d.status.Nodes {
 		if mn.State != "ready" {
 			continue
 		}
 		if mn.NodeID == c.a.cfg.NodeID {
-			return fmt.Sprintf("http://127.0.0.1:%d", mn.Port), nil
+			eps = append(eps, fmt.Sprintf("http://127.0.0.1:%d", mn.Port))
+			continue
 		}
 		key := name + "@" + mn.NodeID
 		if fw, ok := c.epForwards[key]; ok {
-			return fmt.Sprintf("http://127.0.0.1:%d", fw.port), nil
+			eps = append(eps, fmt.Sprintf("http://127.0.0.1:%d", fw.port))
+			continue
 		}
 		peerID, rpcPort := mn.NodeID, mn.Port
-		fw, fport, err := model.Forward(func() (net.Conn, error) {
+		fw, fport, err := model.ForwardLog(func() (net.Conn, error) {
 			p, err := c.a.pm.Ensure(c.a.ctx, peerID)
 			if err != nil {
 				return nil, err
 			}
 			return p.Tunnel(fmt.Sprintf("127.0.0.1:%d", rpcPort))
-		})
+		}, c.a.Logf)
 		if err != nil {
 			continue
 		}
@@ -78,9 +85,13 @@ func (c *ServeController) EndpointFor(name string) (string, error) {
 			c.epForwards = map[string]*epFwd{}
 		}
 		c.epForwards[key] = &epFwd{fw: fw, port: fport}
-		return fmt.Sprintf("http://127.0.0.1:%d", fport), nil
+		eps = append(eps, fmt.Sprintf("http://127.0.0.1:%d", fport))
 	}
-	return "", fmt.Errorf("model %s has no ready endpoint (%s)", name, d.status.State)
+	if len(eps) == 0 {
+		return "", fmt.Errorf("model %s has no ready endpoint (%s)", name, d.status.State)
+	}
+	d.rr = (d.rr + 1) % len(eps)
+	return eps[d.rr], nil
 }
 
 type epFwd struct {
@@ -252,9 +263,9 @@ func (c *ServeController) startDeployment(d *deployment, plan *model.Plan) error
 					return fmt.Errorf("local rpc-server: %w", err)
 				}
 				_ = proc
-				fw, fport, err := model.Forward(func() (net.Conn, error) {
+				fw, fport, err := model.ForwardLog(func() (net.Conn, error) {
 					return net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
-				})
+				}, a.Logf)
 				if err != nil {
 					return err
 				}
@@ -268,13 +279,13 @@ func (c *ServeController) startDeployment(d *deployment, plan *model.Plan) error
 					return fmt.Errorf("rpc on %s: %w", pn.NodeName, err)
 				}
 				peerID, rpcPort := pn.NodeID, port
-				fw, fport, err := model.Forward(func() (net.Conn, error) {
+				fw, fport, err := model.ForwardLog(func() (net.Conn, error) {
 					p, err := a.pm.Ensure(a.ctx, peerID)
 					if err != nil {
 						return nil, err
 					}
 					return p.Tunnel(fmt.Sprintf("127.0.0.1:%d", rpcPort))
-				})
+				}, a.Logf)
 				if err != nil {
 					return err
 				}
@@ -443,6 +454,12 @@ func (c *ServeController) checkOne(name string) {
 			d.status.Nodes[i].State = "lost"
 			d.status.LastError = fmt.Sprintf("%s left the cluster", mn.NodeName)
 			changed = true
+			continue
+		}
+		if alive[mn.NodeID] && mn.State == "ready" && !a.procAlive(mn.NodeID, name) {
+			d.status.Nodes[i].State = "down"
+			d.status.LastError = fmt.Sprintf("serving process on %s is gone (crashed or reaped)", mn.NodeName)
+			changed = true
 		}
 	}
 	nReady := 0
@@ -469,6 +486,32 @@ func (c *ServeController) checkOne(name string) {
 	if changed {
 		c.saveStatus(d)
 	}
+}
+
+// procAlive checks whether the serving process for a deployment is actually
+// running on the given node (locally or via the internal API).
+func (a *Agent) procAlive(nodeID, model string) bool {
+	if nodeID == a.cfg.NodeID {
+		for _, id := range []string{"replica_" + model, "main_" + model, "rpc_" + model} {
+			if p := a.models.Get(id); p != nil && p.Alive() {
+				return true
+			}
+		}
+		return false
+	}
+	var st []struct {
+		ID    string `json:"id"`
+		Alive bool   `json:"alive"`
+	}
+	if err := a.callPeer(a.ctx, nodeID, "/internal/model/status", nil, &st); err != nil {
+		return false
+	}
+	for _, it := range st {
+		if it.ID == model && it.Alive {
+			return true
+		}
+	}
+	return false
 }
 
 // ---- internal model RPC handlers (run on every node) ----
@@ -502,15 +545,21 @@ func (a *Agent) handleModelStart(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	port := freePort()
+	// Detach from the HTTP request lifecycle: r.Context() is canceled when
+	// this handler returns, which would murder the server seconds later.
+	ctx := context.WithoutCancel(r.Context())
+	// Allowlists the serving port for head-to-worker tunnels (OpenAI proxy
+	// and sharded --rpc backends). Must cover EVERY kind: replicas were
+	// missing it, so every proxied request died with "target not allowed".
+	unreg := a.allowTunnelPort(port)
+	_ = unreg
 	if req.Kind == "rpc" {
-		unreg := a.allowTunnelPort(port)
-		_ = unreg
-		if _, err := a.models.StartRPC(r.Context(), "rpc_"+req.ID, port, 4); err != nil {
+		if _, err := a.models.StartRPC(ctx, "rpc_"+req.ID, port, 4); err != nil {
 			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
 	} else {
-		if _, err := a.models.StartServer(r.Context(), "replica_"+req.ID, a.cas.Path(req.GGUF),
+		if _, err := a.models.StartServer(ctx, "replica_"+req.ID, a.cas.Path(req.GGUF),
 			port, ifZero(req.CtxLen, 4096), nil, "", 4); err != nil {
 			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 			return
@@ -546,7 +595,7 @@ func (a *Agent) handleModelStatus(w http.ResponseWriter, r *http.Request) {
 			p = a.models.Get("rpc_" + id)
 		}
 		it := item{ID: id, Kind: kind}
-		if p != nil {
+		if p != nil && p.Alive() {
 			it.Alive = true
 			it.Log = p.Tail(5)
 		}

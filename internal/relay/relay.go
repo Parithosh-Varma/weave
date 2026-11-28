@@ -336,7 +336,10 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		c.proxy = nc
 	}
 	c.httpMu.Unlock()
-	if old != nil && old != nc {
+	if old != nil && old != nc && !old.paired.get() {
+		// A re-parked waiter replaces a stale waiter, but must NEVER
+		// murder the node's live paired session (that churn killed
+		// every relay link within a second of pairing).
 		old.close()
 	}
 
@@ -531,6 +534,9 @@ func (s *Server) readLoop(c *cluster, nc *nodeConn) {
 	for {
 		t, data, err := nc.ws.ReadMessage()
 		if err != nil {
+			if nc.paired.get() {
+				s.Logf("relay: %s/%s paired link down: %v", nc.cluster, nc.id, err)
+			}
 			return
 		}
 		if nc.paired.get() {

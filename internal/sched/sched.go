@@ -444,6 +444,12 @@ func (s *Scheduler) Tick() {
 			dead[id] = true
 			n.Paused = true // stop assigning until it heartbeats again
 		}
+		if now.Sub(n.LastSeen) > 60*time.Second {
+			// Gone for good (or reborn under a new id): drop from the view.
+			// Tasks were already requeued above; records stay in raft.
+			delete(s.nodes, id)
+			delete(s.running, id)
+		}
 	}
 	for _, j := range s.activeJobs() {
 		changed := false
@@ -486,6 +492,15 @@ func (s *Scheduler) Nodes() []*state.RuntimeNode {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
+}
+
+// SetLinks records the link-quality matrix reported by a node.
+func (s *Scheduler) SetLinks(id string, links map[string]state.LinkQuality) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if n, ok := s.nodes[id]; ok {
+		n.Links = links
+	}
 }
 
 // Job returns one job record, or nil.

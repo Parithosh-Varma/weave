@@ -66,21 +66,10 @@ func (a *Agent) handleHB(w http.ResponseWriter, r *http.Request) {
 		_ = lq
 	}
 	resp := a.sched.Heartbeat(&req.Node, req.Running)
-	// Merge reverse links measured by this node into the leader's view? The
-	// scheduler reads them from heartbeats already stored: stash on the node.
-	if n := a.schedNode(req.Node.ID); n != nil {
-		n.Links = req.Links
-	}
+	// Stash the reported link matrix on the stored node (the view above
+	// holds copies, so this needs its own write path).
+	a.sched.SetLinks(req.Node.ID, req.Links)
 	writeJSON(w, resp)
-}
-
-func (a *Agent) schedNode(id string) *state.RuntimeNode {
-	for _, n := range a.sched.Nodes() {
-		if n.ID == id {
-			return n
-		}
-	}
-	return nil
 }
 
 func (a *Agent) handleResult(w http.ResponseWriter, r *http.Request) {

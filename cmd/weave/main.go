@@ -168,6 +168,38 @@ func trunc(s string, n int) string {
 	return s
 }
 
+// hoistFlags moves known --flags (in --k=v or --k v form) ahead of
+// positionals so flag order on the command line doesn't matter.
+func hoistFlags(args []string, takesValue map[string]bool) []string {
+	var flags, pos []string
+	i := 0
+	for i < len(args) {
+		a := args[i]
+		name := strings.TrimPrefix(strings.TrimPrefix(a, "--"), "-")
+		if strings.HasPrefix(a, "-") {
+			if eq := strings.IndexByte(name, '='); eq >= 0 {
+				name = name[:eq]
+			}
+			if _, ok := takesValue[name]; ok {
+				if strings.Contains(a, "=") {
+					flags = append(flags, a)
+					i++
+				} else if takesValue[name] && i+1 < len(args) {
+					flags = append(flags, a, args[i+1])
+					i += 2
+				} else {
+					flags = append(flags, a)
+					i++
+				}
+				continue
+			}
+		}
+		pos = append(pos, a)
+		i++
+	}
+	return append(flags, pos...)
+}
+
 // ---- init / join / serve ----
 
 func quote(s string) string { return strconv.Quote(s) }

@@ -8,6 +8,9 @@ import (
 )
 
 func cmdServeModel(args []string) error {
+	// Accept flags in any position: Go's flag package stops at the first
+	// positional, silently dropping flags after the file. Hoist them first.
+	args = hoistFlags(args, map[string]bool{"name": true, "replicas": true, "ctx": true, "force": false, "head": true})
 	fs := flag.NewFlagSet("serve-model", flag.ExitOnError)
 	head := fs.String("head", "", "head URL")
 	name := fs.String("name", "", "model name for /v1 (default: file base)")

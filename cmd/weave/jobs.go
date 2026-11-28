@@ -76,6 +76,7 @@ func putFile(c *client, path string) (string, int64, error) {
 }
 
 func cmdRun(args []string) error {
+	args = hoistFlags(args, map[string]bool{"head": true, "map": true, "reduce": true, "name": true, "chunk-mb": true})
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	head := fs.String("head", "", "head URL")
 	mapSQL := fs.String("map", "", "map SQL (reads view `input`)")
