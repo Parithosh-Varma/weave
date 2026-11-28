@@ -145,6 +145,26 @@ func (a *Agent) callPeer(ctx context.Context, nodeID, path string, body any, out
 	if err != nil {
 		return err
 	}
+	return a.doCall(ctx, cl, nodeID, path, body, out)
+}
+
+// callPeerLong is callPeer with a bulk timeout, for RPCs whose remote work
+// takes minutes (model start = weight fetch + load, up to ~15 min over relay).
+func (a *Agent) callPeerLong(ctx context.Context, nodeID, path string, body any, out any) error {
+	var cl *http.Client
+	if nodeID == a.cfg.NodeID {
+		cl = &http.Client{Timeout: 30 * time.Minute}
+	} else {
+		p, err := a.pm.Ensure(ctx, nodeID)
+		if err != nil {
+			return err
+		}
+		cl = p.BlobClient()
+	}
+	return a.doCall(ctx, cl, nodeID, path, body, out)
+}
+
+func (a *Agent) doCall(ctx context.Context, cl *http.Client, nodeID, path string, body any, out any) error {
 	var rdr io.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)
@@ -153,6 +173,7 @@ func (a *Agent) callPeer(ctx context.Context, nodeID, path string, body any, out
 	url := "http://weave.internal" + path
 	var resp *http.Response
 	var req *http.Request
+	var err error
 	if body != nil {
 		req, err = http.NewRequestWithContext(ctx, "POST", url, rdr)
 		if err != nil {

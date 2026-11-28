@@ -36,6 +36,10 @@ func cmdServeModel(args []string) error {
 	if err != nil {
 		return err
 	}
+	// Deploying means fetching hundreds of MB over relay links plus model
+	// load: allow up to 30 minutes for the call (progress is visible via
+	// `weave models` / the dashboard while it runs).
+	c.http.Timeout = 30 * time.Minute
 	var hash string
 	var size int64
 	var ggufName string

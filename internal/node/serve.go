@@ -349,7 +349,7 @@ func (c *ServeController) startRemote(nodeID, nodeName, kind string, spec state.
 		Port  int    `json:"port"`
 		Error string `json:"error"`
 	}
-	err := a.callPeer(a.ctx, nodeID, "/internal/model/start", map[string]any{
+	err := a.callPeerLong(a.ctx, nodeID, "/internal/model/start", map[string]any{
 		"id": spec.Model, "kind": kind, "gguf": spec.GGUF,
 		"sources": c.holdersOf(spec.GGUF), "ctx_len": spec.ContextLen,
 	}, &resp)
